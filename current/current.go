@@ -1,10 +1,12 @@
 // Package current is the GoAPI package of the SQL modules current and session
 // (db/sql/platform/current, db/sql/platform/session): the caller's own session
 // as one resource, /api/v2/me — v1 rest.current (seven reads) and rest.session
-// (four writes). GET answers {user, area, interface, locale, oper_date} in one
-// object; PATCH sets any of area, interface, locale, oper_date and answers the
-// same object. The session code itself is never on the wire: v2 knows it from
-// the JWT.
+// (four writes), and the name and picture of v1 /user/profile/set
+// (api.set_my_profile). GET answers {user, area, interface, locale, oper_date}
+// in one object; PATCH sets any of area, interface, locale, oper_date,
+// family_name, given_name, patronymic_name, picture and answers the same
+// object. The session code itself is never on the wire: v2 knows it from the
+// JWT; neither is a user id: the profile written is the caller's.
 package current
 
 import (
@@ -63,12 +65,36 @@ func readMe(ctx context.Context, tx pgx.Tx) (json.RawMessage, error) {
 }
 
 // body is what PATCH /me may set. area, interface and locale take a uuid or
-// a code (the api.* overloads); oper_date is RFC 3339, null clears it.
+// a code (the api.* overloads); oper_date is RFC 3339, null clears it. The
+// four profile keys are text: absent or null leaves the value, "" empties it.
 type body struct {
-	Area      *string         `json:"area"`
-	Interface *string         `json:"interface"`
-	Locale    *string         `json:"locale"`
-	OperDate  json.RawMessage `json:"oper_date"` // "null" when given as null, nil when absent
+	Area           *string         `json:"area"`
+	Interface      *string         `json:"interface"`
+	Locale         *string         `json:"locale"`
+	OperDate       json.RawMessage `json:"oper_date"` // "null" when given as null, nil when absent
+	FamilyName     *string         `json:"family_name"`
+	GivenName      *string         `json:"given_name"`
+	PatronymicName *string         `json:"patronymic_name"`
+	Picture        *string         `json:"picture"`
+}
+
+// profile is the arguments of api.set_my_profile for the keys the body gives;
+// nil when it gives none.
+func (b body) profile() pgtx.Args {
+	var args pgtx.Args
+	for _, f := range []struct {
+		name string
+		v    *string
+	}{{"familyname", b.FamilyName}, {"givenname", b.GivenName}, {"patronymicname", b.PatronymicName}, {"picture", b.Picture}} {
+		if f.v == nil {
+			continue
+		}
+		if args == nil {
+			args = pgtx.Args{}
+		}
+		args[f.name] = *f.v
+	}
+	return args
 }
 
 // sessionCall is the api.set_session_<name> call for a uuid or a code:
@@ -121,8 +147,9 @@ func (m *module) get(w http.ResponseWriter, r *http.Request) {
 }
 
 // patch is PATCH /me: the body is decided first (nothing to set is 400),
-// then every present field is set in the one transaction and the whole
-// object is read back — the answer is what GET would say next.
+// then every present field — the session's, then the profile's — is set in the
+// one transaction and the whole object is read back: the answer is what GET
+// would say next.
 func (m *module) patch(w http.ResponseWriter, r *http.Request) {
 	var b body
 	raw, err := rest.ReadBody(r, &b)
@@ -162,8 +189,9 @@ func (m *module) patch(w http.ResponseWriter, r *http.Request) {
 		}
 		operDate = &ts
 	}
-	if b.Area == nil && b.Interface == nil && b.Locale == nil && !hasOperDate {
-		rest.Fail(w, r, m.log, problem.New(400, "validation", "Bad request", "nothing to set: one of area, interface, locale, oper_date"))
+	profile := b.profile()
+	if b.Area == nil && b.Interface == nil && b.Locale == nil && !hasOperDate && profile == nil {
+		rest.Fail(w, r, m.log, problem.New(400, "validation", "Bad request", "nothing to set: one of area, interface, locale, oper_date, family_name, given_name, patronymic_name, picture"))
 		return
 	}
 	var row json.RawMessage
@@ -179,6 +207,11 @@ func (m *module) patch(w http.ResponseWriter, r *http.Request) {
 		}
 		if hasOperDate {
 			if _, err := pgtx.Call(ctx, tx, "set_session_oper_date", pgtx.Args{"operdate": pgtx.Typed{V: operDate, Type: "timestamptz"}}); err != nil {
+				return err
+			}
+		}
+		if profile != nil {
+			if _, err := pgtx.Call(ctx, tx, "set_my_profile", profile); err != nil {
 				return err
 			}
 		}

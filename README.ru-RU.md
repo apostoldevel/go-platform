@@ -49,7 +49,7 @@ lib/
   problem/             application/problem+json с каталогом ошибок базы
   query/               ?filter[…]&sort=&fields=&page[limit]= → jsonb search/orderby/fields для api.sql()
   rest/                форма ресурса: список, строка + ETag, create/update/delete, Idempotency-Key, If-Match
-admin/ api/ current/ error/ kladr/ log/ notification/ observer/ registry/ resource/ verification/ workflow/
+admin/ api/ current/ error/ kladr/ log/ notice/ notification/ observer/ registry/ resource/ verification/ workflow/
 entity/object/         платформенные пакеты, по одному на SQL-модуль db-platform (таблица ниже)
 cmd/gatewaystub/       автономная заглушка плоскости управления шлюза для локального запуска
 internal/gatewaystub/  та же заглушка как тестовый двойник; internal/resttest — обвязка интеграционных тестов
@@ -182,10 +182,11 @@ gw.Drain(context.Background(), "sigterm")             // затем остано
 | `registry` | `registry` | `registry`, `registry/keys` (+`{id}/path`, `enum`), `registry/values` (+`read`, типизированный `PUT`), `registry/tree` |
 | `log` | `log` | `event-log`, `me/event-log` |
 | `api` | `api` | `api-log` |
-| `current` | `session`, `current` | `me` (`GET` — область, интерфейс, локаль, операционная дата и пользователь сессии одним объектом; `PATCH` — `set_session_*`) |
+| `current` | `session`, `current` | `me` (`GET` — область, интерфейс, локаль, операционная дата и пользователь сессии одним объектом; `PATCH` — `set_session_*` и имя с картинкой своего профиля — `set_my_profile`) |
 | `workflow` | `workflow` | `entities`, `types`, `classes`, `states`, `state-types`, `actions`, `methods`, `transitions`, `events`, `event-types`, `priorities` |
 | `kladr` | `kladr` | `kladr`, `kladr/{id}/history`, `kladr/string` |
 | `entity/object` | `entity/object` | `objects`, `objects/{id}/methods`, `objects/{id}/actions/{action}`, `objects/{id}/methods/{method}`, `objects/{id}/access` (`GET` — записи, `PUT` — одно право, `api.chmodo`; `access/decode[?userid=]` — биты одного пользователя), `objects/{id}/files` (`GET` список с `total`, `POST` — JSON-массив файлов, `api.set_object_files_json`, `DELETE` очищает; `files/{file}` — `GET` с байтами, `DELETE`), `search`. Остальное из платформенного диспетчера `rest.object` (класс, тип, история состояний и методов, группы, связи, данные, адреса, геолокация) и `rest.document`/`rest.reference` потребителя не имеют и формы здесь нет |
+| `notice` | `notice` | `notices` (только свои), `notices/{id}/actions/mark`, `notices/actions/mark-all` |
 | `notification` | `notification` | `notifications`, `notifications/since`, `notifications/changed` |
 | `verification` | `verification` | `verification/codes`, `verification/codes/confirm` |
 | `observer` | `observer` | `observer/publishers`, `observer/listeners` (только своя сессия, только чтение) |

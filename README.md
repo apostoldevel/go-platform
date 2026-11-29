@@ -50,7 +50,7 @@ lib/
   problem/             application/problem+json with the database's error catalogue
   query/               ?filter[…]&sort=&fields=&page[limit]= → the search/orderby/fields jsonb of api.sql()
   rest/                the shape of a resource: list, row + ETag, create/update/delete, Idempotency-Key, If-Match
-admin/ api/ current/ error/ kladr/ log/ notification/ observer/ registry/ resource/ verification/ workflow/
+admin/ api/ current/ error/ kladr/ log/ notice/ notification/ observer/ registry/ resource/ verification/ workflow/
 entity/object/         the platform packages, one per SQL module of db-platform (see the table below)
 cmd/gatewaystub/       a stand-alone stub of the gateway's control plane for local runs
 internal/gatewaystub/  the same stub as a test double; internal/resttest — integration-test harness
@@ -183,7 +183,7 @@ One package per SQL module of db-platform, in the order of its `create.psql`; th
 | `registry` | `registry` | `registry`, `registry/keys` (+`{id}/path`, `enum`), `registry/values` (+`read`, typed `PUT`), `registry/tree` |
 | `log` | `log` | `event-log`, `me/event-log` |
 | `api` | `api` | `api-log` |
-| `current` | `session`, `current` | `me` (`GET` — the session's area, interface, locale, operating date, user in one object; `PATCH` — `set_session_*`) |
+| `current` | `session`, `current` | `me` (`GET` — the session's area, interface, locale, operating date, user in one object; `PATCH` — `set_session_*`, and the caller's own name and picture — `set_my_profile`) |
 | `workflow` | `workflow` | `entities`, `types`, `classes`, `states`, `state-types`, `actions`, `methods`, `transitions`, `events`, `event-types`, `priorities` |
 | `kladr` | `kladr` | `kladr`, `kladr/{id}/history`, `kladr/string` |
 | `entity/object` | `entity/object` | `objects`, `objects/{id}/methods`, `objects/{id}/actions/{action}`, `objects/{id}/methods/{method}`, `objects/{id}/access` (`GET` the entries, `PUT` one grant — `api.chmodo`; `access/decode[?userid=]` the bits of one user), `objects/{id}/files` (`GET` list with total, `POST` a JSON array of files — `api.set_object_files_json`, `DELETE` clears; `files/{file}` `GET` with the bytes, `DELETE`), `search`. The rest of the platform's `rest.object` dispatcher (class, type, state and method history, groups, links, data, addresses, geolocation) and `rest.document` have no consumer and no form here; `rest.reference` has the `references` form below |
@@ -195,6 +195,7 @@ One package per SQL module of db-platform, in the order of its `create.psql`; th
 | `entity/object/reference/version` | `entity/object/reference/version` | `versions` — the form over `api.*_version` |
 | `entity/object/document/job` | `entity/object/document/job` | `jobs` — the form over `api.*_job` (code, scheduler and program are required on create) |
 | `entity/object/document/message` | `entity/object/document/message` | `messages` — the form over `api.*_message`; the `send_*` functions are not routes of the form and not mounted |
+| `notice` | `notice` | `notices` (the caller's own), `notices/{id}/actions/mark`, `notices/actions/mark-all` |
 | `notification` | `notification` | `notifications`, `notifications/since`, `notifications/changed` |
 | `verification` | `verification` | `verification/codes`, `verification/codes/confirm` |
 | `observer` | `observer` | `observer/publishers`, `observer/listeners` (the caller's own session, read only) |

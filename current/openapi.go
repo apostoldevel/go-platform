@@ -100,10 +100,14 @@ type Me struct {
 
 // Input is the body of PATCH /me.
 type Input struct {
-	Area      *string         `json:"area" doc:"Area of the session: a UUID or a code."`
-	Interface *string         `json:"interface" doc:"Interface of the session: a UUID; a code is refused."`
-	Locale    *string         `json:"locale" doc:"Locale of the session: a UUID or a code."`
-	OperDate  json.RawMessage `json:"oper_date" format:"date-time" doc:"Operating date of the session: an RFC 3339 timestamp, or null to clear it."`
+	Area           *string         `json:"area" doc:"Area of the session: a UUID or a code."`
+	Interface      *string         `json:"interface" doc:"Interface of the session: a UUID; a code is refused."`
+	Locale         *string         `json:"locale" doc:"Locale of the session: a UUID or a code."`
+	OperDate       json.RawMessage `json:"oper_date" format:"date-time" doc:"Operating date of the session: an RFC 3339 timestamp, or null to clear it."`
+	FamilyName     *string         `json:"family_name" doc:"Family name of the caller. Absent or null leaves it; an empty string empties it."`
+	GivenName      *string         `json:"given_name" doc:"Given name of the caller. Absent or null leaves it; an empty string empties it."`
+	PatronymicName *string         `json:"patronymic_name" doc:"Patronymic of the caller. Absent or null leaves it; an empty string empties it."`
+	Picture        *string         `json:"picture" doc:"Picture of the caller: a link. Absent or null leaves it; an empty string empties it."`
 }
 
 // Operations is the module's description of its routes.
@@ -115,17 +119,17 @@ func (m *module) docs() []openapi.Doc {
 	me := openapi.Schema{Name: "Me", Value: Me{}, Mode: openapi.Row,
 		Description: "The state of the caller's session: the account, the area, the interface and the locale it works in, and the operating date. Each part is a row of the view it names, or null where the session has none."}
 	in := openapi.Schema{Name: "MePatch", Value: Input{}, Mode: openapi.Create,
-		Description: "Body of PATCH /me. At least one key is required; a key the schema does not name is refused with 400."}
+		Description: "Body of PATCH /me. At least one key is required, with a value other than null (oper_date alone may be null); a key the schema does not name is refused with 400."}
 	return []openapi.Doc{
 		{Method: "GET", Path: prefix, ID: "me_get", Tag: "me",
 			Summary:     "The caller's session",
 			Description: "The account, the area, the interface and the locale of the session, and its operating date, in one object (api.current_user, api.current_area, api.current_interface, api.current_locale, api.oper_date). The session itself is known from the token; its code is never on the wire.",
 			OK:          openapi.OK200("The session.", me)},
 		{Method: "PATCH", Path: prefix, ID: "me_update", Tag: "me",
-			Summary:     "Change the caller's session",
-			Description: "Sets the given keys of the session, each by its api.set_session_<key> in order area, interface, locale, oper_date, in one transaction; the answer is the same object GET gives. Keys that are absent stay as they are. The area and the locale are given by UUID or code; the interface by UUID only.",
+			Summary:     "Change the caller's session or profile",
+			Description: "Sets the given keys, in one transaction: those of the session, each by its api.set_session_<key> in order area, interface, locale, oper_date, then family_name, given_name, patronymic_name and picture of the caller's own profile in the session's scope, by api.set_my_profile; the answer is the same object GET gives. Keys that are absent stay as they are. The area and the locale are given by UUID or code; the interface by UUID only. The database refuses a change of the name or the picture of a read-only account and of the account of an OAuth 2.0 client (a configuration may refuse any write of them), and then nothing of the body is applied.",
 			Body:        &openapi.Body{Required: true, Schema: in},
 			OK:          openapi.OK200("The session after the change.", me),
-			Bad:         "No body, or a body with none of area, interface, locale, oper_date; an unknown key; area, interface or locale empty; interface that is not a UUID; oper_date that is not an RFC 3339 timestamp or null; or a locale or an area the database does not know."},
+			Bad:         "No body, or a body with none of its keys set; an unknown key; area, interface or locale empty; interface that is not a UUID; oper_date that is not an RFC 3339 timestamp or null; a profile key that is not a string; a name or a picture the database refuses to write; or a locale or an area the database does not know."},
 	}
 }
