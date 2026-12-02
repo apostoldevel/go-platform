@@ -110,6 +110,11 @@ type Input struct {
 	Picture        *string         `json:"picture" doc:"Picture of the caller: a link. Absent or null leaves it; an empty string empties it."`
 }
 
+// SignoutInput is the body of POST /me/signout; the body is optional.
+type SignoutInput struct {
+	CloseAll *bool `json:"close_all" doc:"Close every session of the user, not only this one. Absent or null: this session only."`
+}
+
 // Operations is the module's description of its routes.
 func (m *module) Operations() []openapi.Operation { return openapi.Docs(m.docs()...) }
 
@@ -120,7 +125,15 @@ func (m *module) docs() []openapi.Doc {
 		Description: "The state of the caller's session: the account, the area, the interface and the locale it works in, and the operating date. Each part is a row of the view it names, or null where the session has none."}
 	in := openapi.Schema{Name: "MePatch", Value: Input{}, Mode: openapi.Create,
 		Description: "Body of PATCH /me. At least one key is required, with a value other than null (oper_date alone may be null); a key the schema does not name is refused with 400."}
+	signoutIn := openapi.Schema{Name: "MeSignout", Value: SignoutInput{}, Mode: openapi.Create,
+		Description: "Optional body of POST /me/signout."}
 	return []openapi.Doc{
+		{Method: "POST", Path: signoutPath, ID: "me_signout", Tag: "me",
+			Summary:     "Sign out",
+			Description: "Closes the session the Bearer token was verified for and revokes its tokens (v1 /sign/out under a Bearer); with close_all, every session of the user. The token is refused with 401 on the next request. The request is answered under the session it ended, so the answer carries nothing.",
+			Body:        &openapi.Body{Required: false, Schema: signoutIn},
+			OK:          []openapi.Response{{Status: "204", Description: "The session is closed."}},
+			Bad:         "An unknown key, or close_all that is not a boolean."},
 		{Method: "GET", Path: prefix, ID: "me_get", Tag: "me",
 			Summary:     "The caller's session",
 			Description: "The account, the area, the interface and the locale of the session, and its operating date, in one object (api.current_user, api.current_area, api.current_interface, api.current_locale, api.oper_date). The session itself is known from the token; its code is never on the wire.",

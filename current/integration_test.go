@@ -175,3 +175,21 @@ func TestIntegration_MeParityUnderAnotherSessionOfTheUser(t *testing.T) {
 		t.Fatalf("user:\n v2 %s\n sql %s", got, want)
 	}
 }
+
+// POST /me/signout closes the session of the token: the answer is 204 with no
+// body, and the same token is refused with 401 on the next request — the
+// database revoked it, not the host.
+func TestIntegration_SignoutKillsTheToken(t *testing.T) {
+	l := live(t)
+	getMe(t, l) // the session is alive before
+	rec := l.Call("POST", "/api/v2/me/signout", "")
+	if rec.Code != 204 || rec.Body.Len() != 0 {
+		t.Fatalf("signout: %d %s", rec.Code, rec.Body)
+	}
+	if rec := l.Call("GET", "/api/v2/me", ""); rec.Code != 401 {
+		t.Fatalf("the token after the sign-out: %d %s", rec.Code, rec.Body)
+	}
+	if rec := l.Call("POST", "/api/v2/me/signout", ""); rec.Code != 401 {
+		t.Fatalf("a second sign-out with the dead token: %d %s", rec.Code, rec.Body)
+	}
+}

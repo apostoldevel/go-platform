@@ -335,3 +335,31 @@ func callDaemon(ctx context.Context, tx pgx.Tx, fn string, args Args) ([]json.Ra
 	}
 	return out, rows.Err()
 }
+
+// SignOut closes the session of the request the transaction serves and
+// revokes its tokens — the one thing daemon.call refuses to do (it fails a
+// call that ends under another session than the request's). On the daemon
+// road it is daemon.signout, between begin and end of the same request; on
+// the direct road it is api.signout of the session the request authorized.
+// closeAll closes every session of the user. After it the request has no
+// session: a later Call in the same transaction is refused by the database.
+func SignOut(ctx context.Context, tx pgx.Tx, closeAll bool) error {
+	if onDaemonRoad(ctx, tx) {
+		var ok bool
+		if err := tx.QueryRow(ctx, "SELECT daemon.signout($1)", closeAll).Scan(&ok); err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("pgtx: daemon.signout did not close the session")
+		}
+		return nil
+	}
+	var ok bool
+	if err := CallScalar(ctx, tx, "signout", Args{"closeall": closeAll}, &ok); err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("pgtx: api.signout did not close the session")
+	}
+	return nil
+}

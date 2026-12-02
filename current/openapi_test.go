@@ -37,3 +37,11 @@ func TestInput_NamesTheKeysOfTheBody(t *testing.T) {
 		t.Fatalf("body %v, input %v", a, b)
 	}
 }
+
+// The documented body of the sign-out names the keys the handler decodes.
+func TestSignoutInput_NamesTheKeysOfTheBody(t *testing.T) {
+	a, b := reflect.TypeOf(signoutBody{}), reflect.TypeOf(SignoutInput{})
+	if a.NumField() != b.NumField() || a.Field(0).Tag.Get("json") != b.Field(0).Tag.Get("json") {
+		t.Fatalf("body %v, input %v", a, b)
+	}
+}

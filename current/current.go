@@ -7,6 +7,7 @@
 // family_name, given_name, patronymic_name, picture and answers the same
 // object. The session code itself is never on the wire: v2 knows it from the
 // JWT; neither is a user id: the profile written is the caller's.
+// POST /me/signout ends the session of the token: v1 /sign/out under a Bearer.
 package current
 
 import (
@@ -39,6 +40,9 @@ type module struct {
 }
 
 const prefix = "/api/v2/me"
+
+// signoutPath is the sign-out of the caller's own session.
+const signoutPath = prefix + "/signout"
 
 // readMe is the v1 reads as one object: user, area, interface, locale — the
 // first row of api.current_<x>() or null — and the scalar oper_date.
@@ -131,6 +135,33 @@ func (m *module) Prefixes() []string { return []string{prefix} }
 func (m *module) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+prefix, m.get)
 	mux.HandleFunc("PATCH "+prefix, m.patch)
+	mux.HandleFunc("POST "+signoutPath, m.signout)
+}
+
+// signoutBody is what POST /me/signout may carry; the body itself is optional.
+type signoutBody struct {
+	CloseAll *bool `json:"close_all"`
+}
+
+// signout closes the session the Bearer token was verified for and revokes
+// its tokens (close_all: every session of the user) — pgtx.SignOut, the one
+// call daemon.call cannot make; the same transaction ends the request as 204.
+// The token is dead afterwards: the next request with it is 401.
+func (m *module) signout(w http.ResponseWriter, r *http.Request) {
+	var b signoutBody
+	raw, err := rest.ReadBody(r, &b)
+	if err != nil {
+		rest.Fail(w, r, m.log, err)
+		return
+	}
+	closeAll := b.CloseAll != nil && *b.CloseAll
+	if err := m.cfg.Doer.Do(r.Context(), platform.SessionOf(r), rest.ReqOf(r, 204, raw), func(ctx context.Context, tx pgx.Tx) error {
+		return pgtx.SignOut(ctx, tx, closeAll)
+	}); err != nil {
+		rest.Fail(w, r, m.log, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (m *module) get(w http.ResponseWriter, r *http.Request) {

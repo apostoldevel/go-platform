@@ -26,7 +26,7 @@ func TestModule_NameAndRoutes(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	m.Routes(mux)
-	for _, w := range []string{"GET /api/v2/me", "PATCH /api/v2/me"} {
+	for _, w := range []string{"GET /api/v2/me", "PATCH /api/v2/me", "POST /api/v2/me/signout"} {
 		method, pattern, _ := strings.Cut(w, " ")
 		r, _ := http.NewRequest(method, "http://x"+pattern, nil)
 		if _, got := mux.Handler(r); got != w {
@@ -160,5 +160,44 @@ func TestPatch_SessionThenProfile(t *testing.T) {
 	}
 	if sql, _ := writes(t, `{"locale":"ru"}`); len(sql) != 1 {
 		t.Fatalf("a session change alone writes no profile: %v", sql)
+	}
+}
+
+// POST /me/signout decides its body before the database; the one call it
+// makes inside the request is the sign-out, answered 204 with no body.
+func TestSignout_BodyIsDecidedBeforeTheDatabase(t *testing.T) {
+	mux := http.NewServeMux()
+	New(Config{Doer: noDB{t}}).Routes(mux)
+	for name, body := range map[string]string{
+		"unknown key":   `{"session":"x"}`,
+		"not a boolean": `{"close_all":"yes"}`,
+		"not an object": `[true]`,
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v2/me/signout", strings.NewReader(body)))
+		if rec.Code != 400 {
+			t.Fatalf("%s: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+}
+
+type onlyDo struct{ ran *bool }
+
+func (o onlyDo) Do(context.Context, pgtx.Session, *pgtx.Request, func(context.Context, pgx.Tx) error) error {
+	*o.ran = true
+	return nil
+}
+
+func TestSignout_Answers204WithoutABody(t *testing.T) {
+	mux := http.NewServeMux()
+	var ran bool
+	New(Config{Doer: onlyDo{&ran}}).Routes(mux)
+	for _, body := range []string{``, `{}`, `{"close_all":true}`, `{"close_all":null}`} {
+		ran = false
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v2/me/signout", strings.NewReader(body)))
+		if rec.Code != 204 || rec.Body.Len() != 0 || !ran {
+			t.Fatalf("%q: %d %q ran=%v", body, rec.Code, rec.Body, ran)
+		}
 	}
 }
