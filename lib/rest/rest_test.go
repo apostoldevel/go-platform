@@ -299,3 +299,69 @@ func TestRowFieldsFunc_BadFieldsWithoutDB(t *testing.T) {
 		t.Fatalf("%d", rec.Code)
 	}
 }
+
+// colRow stands for the Row struct of an entity: the columns of its view.
+type colRow struct {
+	ID   string  `json:"id"`
+	Code string  `json:"code"`
+	Note *string `json:"note"`
+	Skip string  `json:"-"`
+	embedRow
+	*ptrRow
+}
+
+type ptrRow struct {
+	Extra string `json:"extra"`
+}
+
+type embedRow struct {
+	LastUpdate string `json:"lastupdate"`
+}
+
+func TestColumnsOf_JSONNamesOfAStruct(t *testing.T) {
+	got := rest.ColumnsOf(colRow{})
+	if strings.Join(got, ",") != "id,code,note,lastupdate,extra" {
+		t.Fatalf("%v", got)
+	}
+	if rest.ColumnsOf(nil) != nil || rest.ColumnsOf(42) != nil {
+		t.Fatal("no struct, no columns")
+	}
+	if p := rest.ColumnsOf(&colRow{}); len(p) != 5 {
+		t.Fatalf("a pointer reads as its struct: %v", p)
+	}
+}
+
+// An unknown name is refused with the code v1 gives it
+// (IncorrectValueInArray, array `fields`); known names and no columns pass.
+func TestCheckFields_UnknownNameIs400WithTheCodeOfV1(t *testing.T) {
+	cols := rest.ColumnsOf(colRow{})
+	if err := rest.CheckFields([]string{"id", "code"}, cols); err != nil {
+		t.Fatalf("known names: %v", err)
+	}
+	if err := rest.CheckFields(nil, cols); err != nil {
+		t.Fatalf("no fields: %v", err)
+	}
+	if err := rest.CheckFields([]string{"zzz"}, nil); err != nil {
+		t.Fatalf("a resource that names no columns is not checked: %v", err)
+	}
+	err := rest.CheckFields([]string{"id", "cod"}, cols)
+	var p *problem.Problem
+	if !errors.As(err, &p) || p.Status != 400 || p.Code == nil || *p.Code != "ERR-400-065" {
+		t.Fatalf("%v", err)
+	}
+	if !strings.Contains(p.Detail, `"cod"`) || !strings.Contains(p.Detail, "fields") {
+		t.Fatalf("the detail names the value and the array: %q", p.Detail)
+	}
+}
+
+// The list of a resource with columns refuses an unknown field before the
+// database; without columns the route is as before.
+func TestList_UnknownFieldIs400WithoutDB(t *testing.T) {
+	res := rest.Resource{Prefix: "/api/v2/xs", GetFn: "api.get_x", ListFn: "api.list_x", CountFn: "api.count_x",
+		Columns: rest.ColumnsOf(colRow{})}
+	rec := httptest.NewRecorder()
+	res.List(noDB{t}, nil).ServeHTTP(rec, httptest.NewRequest("GET", "/api/v2/xs?fields=id,cod", nil))
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), `"code":"ERR-400-065"`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}

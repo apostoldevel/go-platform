@@ -50,7 +50,10 @@ type module struct {
 
 const search = "/api/v2/search"
 
-var objects = rest.Resource{Prefix: "/api/v2/objects", GetFn: "api.get_object", ListFn: "api.list_object", CountFn: "api.count_object"}
+var objects = rest.Resource{Prefix: "/api/v2/objects", GetFn: "api.get_object", ListFn: "api.list_object", CountFn: "api.count_object", Columns: rest.ColumnsOf(Row{})}
+
+// fileColumns are the columns of the view api.object_file.
+var fileColumns = rest.ColumnsOf(FileRow{})
 
 // codeRe is an action code or an entity code: a plain identifier.
 var codeRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -123,6 +126,10 @@ func (m *module) files(w http.ResponseWriter, r *http.Request) {
 	params, err := query.Parse(r.URL.Query())
 	if err != nil {
 		rest.Fail(w, r, m.log, problem.New(400, "validation", "Bad request", err.Error()))
+		return
+	}
+	if err := rest.CheckFields(params.Fields, fileColumns); err != nil {
+		rest.Fail(w, r, m.log, err)
 		return
 	}
 	params.Search = append([]query.Condition{{Field: "object", Compare: "EQL", Value: id}}, params.Search...)
@@ -400,6 +407,12 @@ func (m *module) methods(w http.ResponseWriter, r *http.Request) {
 // run is POST /objects/{id}/actions/{action} or /methods/{method}: the
 // object must be visible (404), the action runs with the body as params
 // in the one transaction, and the object's row after it is the answer.
+//
+// No row on the re-read after a successful run is read as the object gone
+// (drop): the answer is 204, decided here so that api.log_request records the
+// status on the wire. The re-read goes through the caller's visibility, so an
+// object the run left alive but hid from the caller reads the same.
+//
 // run calls fn(pObject, p<key>, pParams): execute_object_action by the
 // action's code, execute_method by the method's id — the parameter names
 // pick the overload (pCode / pMethod), not a cast.
@@ -422,18 +435,32 @@ func (m *module) run(what string, valid func(string) bool, fn, key string) http.
 			return
 		}
 		var row json.RawMessage
-		err = m.cfg.Doer.Do(r.Context(), platform.SessionOf(r), rest.ReqOf(r, 200, params), func(ctx context.Context, tx pgx.Tx) error {
+		req := rest.ReqOf(r, 200, params)
+		err = m.cfg.Doer.Do(r.Context(), platform.SessionOf(r), req, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := objects.GetRow(ctx, tx, id); err != nil {
 				return err
 			}
 			if _, err := pgtx.Call(ctx, tx, fn, pgtx.Args{"object": id, argKey: key, "params": pgtx.JSON(params)}); err != nil {
 				return err
 			}
-			row, err = objects.GetRow(ctx, tx, id)
-			return err
+			// the run succeeded: no row on the re-read is the object gone
+			// (a drop), not a failure — 404 here is the 204 of the answer
+			var err error
+			if row, err = objects.GetRow(ctx, tx, id); err != nil {
+				var p *problem.Problem
+				if !errors.As(err, &p) || p.Status != 404 {
+					return err
+				}
+				row, req.Status = nil, 204
+			}
+			return nil
 		})
 		if err != nil {
 			rest.Fail(w, r, m.log, err)
+			return
+		}
+		if req.Status == 204 {
+			w.WriteHeader(204)
 			return
 		}
 		rest.SetETag(w, row)

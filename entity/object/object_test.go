@@ -2,8 +2,11 @@ package object
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,6 +75,127 @@ func TestParams_DecidedBeforeTheDatabase(t *testing.T) {
 		mux.ServeHTTP(rec, httptest.NewRequest(c[0], c[1], strings.NewReader(c[2])))
 		if rec.Code != 400 {
 			t.Fatalf("%s: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+}
+
+// scriptTx is a transaction that answers the calls of one run by script:
+// the SQL text of a call is matched by its function name, the answer is the
+// next entry of that function's script — rows as JSON, or an error.
+type scriptTx struct {
+	pgx.Tx
+	script map[string][]scriptStep
+	calls  []string
+}
+
+type scriptStep struct {
+	row json.RawMessage // nil: no row
+	err error
+}
+
+func (s *scriptTx) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
+	for fn, steps := range s.script {
+		if strings.Contains(sql, fn+"(") {
+			s.calls = append(s.calls, fn)
+			if len(steps) == 0 {
+				return nil, errors.New("script of " + fn + " is over")
+			}
+			step := steps[0]
+			s.script[fn] = steps[1:]
+			if step.err != nil {
+				return nil, step.err
+			}
+			return &scriptRows{row: step.row}, nil
+		}
+	}
+	return nil, errors.New("no script for: " + sql)
+}
+
+type scriptRows struct {
+	pgx.Rows
+	row  json.RawMessage
+	done bool
+}
+
+func (r *scriptRows) Next() bool {
+	if r.done || r.row == nil {
+		return false
+	}
+	r.done = true
+	return true
+}
+func (r *scriptRows) Scan(dest ...any) error { *(dest[0].(*[]byte)) = r.row; return nil }
+func (r *scriptRows) Err() error             { return nil }
+func (r *scriptRows) Close()                 {}
+
+// scriptDoer runs the handler's function on the scripted transaction and
+// keeps the request, whose Status the handler may have changed.
+type scriptDoer struct {
+	tx  *scriptTx
+	req *pgtx.Request
+}
+
+func (d *scriptDoer) Do(ctx context.Context, _ pgtx.Session, req *pgtx.Request, fn func(context.Context, pgx.Tx) error) error {
+	d.req = req
+	return fn(ctx, d.tx)
+}
+
+func runOnce(t *testing.T, script map[string][]scriptStep, path string) (*httptest.ResponseRecorder, *scriptDoer) {
+	t.Helper()
+	d := &scriptDoer{tx: &scriptTx{script: script}}
+	mux := http.NewServeMux()
+	New(Config{Doer: d}).Routes(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", path, nil))
+	return rec, d
+}
+
+// An action or a method that succeeds and removes the object leaves nothing
+// to read: the answer is 204 with no body, and the request is journalled as
+// 204. The row that is still there is the 200 with its ETag as before; a
+// failure of the run, or of the read after it, is never turned into 204; an
+// object that was not visible before the run is 404 and the run never starts.
+func TestRun_RemovedObjectIs204_OthersAsBefore(t *testing.T) {
+	row := json.RawMessage(`{"id":"` + id + `","udate":"2026-12-02T10:00:00"}`)
+	for _, path := range []string{"/api/v2/objects/" + id + "/actions/drop", "/api/v2/objects/" + id + "/methods/" + id} {
+		fn := "execute_object_action"
+		if strings.Contains(path, "/methods/") {
+			fn = "execute_method"
+		}
+		rec, d := runOnce(t, map[string][]scriptStep{"get_object": {{row: row}, {}}, fn: {{row: json.RawMessage(`{}`)}}}, path)
+		if rec.Code != 204 || rec.Body.Len() != 0 || d.req.Status != 204 {
+			t.Fatalf("%s removed: %d %q journalled %d", path, rec.Code, rec.Body, d.req.Status)
+		}
+		rec, d = runOnce(t, map[string][]scriptStep{"get_object": {{row: row}, {row: row}}, fn: {{row: json.RawMessage(`{}`)}}}, path)
+		if rec.Code != 200 || rec.Header().Get("ETag") != `W/"2026-12-02T10:00:00"` || d.req.Status != 200 || !strings.Contains(rec.Body.String(), id) {
+			t.Fatalf("%s kept: %d %q journalled %d", path, rec.Code, rec.Body, d.req.Status)
+		}
+		rec, _ = runOnce(t, map[string][]scriptStep{"get_object": {{row: row}, {err: errors.New("lost connection")}}, fn: {{row: json.RawMessage(`{}`)}}}, path)
+		if rec.Code != 500 {
+			t.Fatalf("%s: a failed re-read is not a removal: %d %s", path, rec.Code, rec.Body)
+		}
+		rec, d = runOnce(t, map[string][]scriptStep{"get_object": {{}}, fn: {}}, path)
+		if rec.Code != 404 || slices.Contains(d.tx.calls, fn) {
+			t.Fatalf("%s: an invisible object: %d, calls %v", path, rec.Code, d.tx.calls)
+		}
+	}
+}
+
+// A fields name the view api.object has not is refused before the database,
+// on the list of objects and of files; one it has is not.
+func TestFields_UnknownNameOfTheViewIsRefusedBeforeTheDatabase(t *testing.T) {
+	mux := http.NewServeMux()
+	New(Config{Doer: noDB{t}}).Routes(mux)
+	for _, path := range []string{"/api/v2/objects?fields=id,labl", "/api/v2/objects/" + id + "/files?fields=nme"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "ERR-400-065") {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+	for _, c := range []string{"id", "label", "entitycode"} {
+		if !slices.Contains(objects.Columns, c) {
+			t.Fatalf("the view's column %q is not among %v", c, objects.Columns)
 		}
 	}
 }

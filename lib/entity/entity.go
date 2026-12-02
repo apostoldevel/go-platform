@@ -118,6 +118,7 @@ type Module struct {
 	creator  rest.Writable
 	methods  http.HandlerFunc
 	get      http.HandlerFunc
+	columns  []string // the columns of api.<x> by Row; none where the entity declares no Row
 }
 
 // New wires the entity.
@@ -139,8 +140,9 @@ func New(e Entity, cfg Config) *Module {
 		}()
 		e.NewBody().Args(nil)
 	}()
-	m.methods = m.RowsOf("get_object_methods", "object") // the function ends in ORDER BY sequence
-	m.get = rest.RowFieldsFunc(m.Doer, m.Log, idArg, m.getRow, fieldsOf)
+	m.columns = rest.ColumnsOf(e.Row)
+	m.methods = m.rowsOf("get_object_methods", "object", rest.ColumnsOf(MethodRow{})) // the function ends in ORDER BY sequence
+	m.get = rest.RowFieldsFunc(m.Doer, m.Log, idArg, m.getRow, func(r *http.Request) ([]string, error) { return fieldsOf(r, m.columns) })
 	return m
 }
 
@@ -249,6 +251,9 @@ func listArgs(values url.Values, searchFields []string) (query.Params, []byte, e
 // api.count_<x> over the same search.
 func (m *Module) List(w http.ResponseWriter, r *http.Request) {
 	params, search, err := listArgs(r.URL.Query(), m.SearchFields)
+	if err == nil {
+		err = rest.CheckFields(params.Fields, m.columns)
+	}
 	if err != nil {
 		rest.Fail(w, r, m.Log, err)
 		return
@@ -283,8 +288,10 @@ func (m *Module) List(w http.ResponseWriter, r *http.Request) {
 
 // fieldsOf is the query of a route that takes `fields` and nothing else
 // (GET <xs>/{id}, the sets of RowsOf): any other key is 400, the names are
-// lib/query's. None named is nil — the whole row.
-func fieldsOf(r *http.Request) ([]string, error) {
+// lib/query's, each one a column of the view when the route knows them
+// (rest.CheckFields; none known, none refused). None named is nil — the
+// whole row.
+func fieldsOf(r *http.Request, columns []string) ([]string, error) {
 	values := r.URL.Query()
 	for k := range values {
 		if k != "fields" { // not even filter[…] and page[…], which KnownKeys lets through
@@ -295,7 +302,7 @@ func fieldsOf(r *http.Request) ([]string, error) {
 	if err != nil {
 		return nil, problem.New(400, "validation", "Bad request", err.Error())
 	}
-	return p.Fields, nil
+	return p.Fields, rest.CheckFields(p.Fields, columns)
 }
 
 // Current is the visible row of {id} inside the transaction, 404 otherwise
@@ -452,14 +459,21 @@ func (m *Module) Methods(w http.ResponseWriter, r *http.Request) { m.methods(w, 
 // transaction (404 otherwise). The set is whole and in the function's order:
 // only fields= is taken, a sort/filter/page would be validated and then
 // ignored — refused instead.
-func (m *Module) RowsOf(fn, key string) http.HandlerFunc {
+//
+// The rows of a set have no type here, so a `fields` name is not checked
+// against them: one the rows lack is dropped from the answer.
+func (m *Module) RowsOf(fn, key string) http.HandlerFunc { return m.rowsOf(fn, key, nil) }
+
+// rowsOf is RowsOf with the columns of the set's row, when it has a type:
+// a `fields` name outside them is refused.
+func (m *Module) rowsOf(fn, key string, columns []string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := rest.IDOf(r)
 		if err != nil {
 			rest.Fail(w, r, m.Log, err)
 			return
 		}
-		fields, err := fieldsOf(r)
+		fields, err := fieldsOf(r, columns)
 		if err != nil {
 			rest.Fail(w, r, m.Log, err)
 			return

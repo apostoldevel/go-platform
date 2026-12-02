@@ -16,7 +16,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,6 +46,11 @@ type Resource struct {
 	ListFn  string // "api.list_user"
 	CountFn string // "api.count_user"
 	IntID   bool   // the id is a bigint (journals), not a uuid
+	// Columns, when set, are the columns of the view behind the resource
+	// (ColumnsOf its row struct): a `fields` name outside them is refused
+	// before the database. Unset, `fields` is not checked and a name the
+	// row has not is dropped from the answer.
+	Columns []string
 }
 
 // ReqOf describes the request for the journal and the route guard; status is
@@ -151,6 +158,61 @@ func ReadBody(r *http.Request, into any) ([]byte, error) {
 		return nil, bad
 	}
 	return raw, nil
+}
+
+// ColumnsOf are the json names of a row struct, in field order, embedded
+// structs flattened and `json:"-"` left out — the columns of the view the
+// struct describes. Anything but a struct (or a pointer to one) has none.
+func ColumnsOf(row any) []string {
+	t := reflect.TypeOf(row)
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == nil || t.Kind() != reflect.Struct {
+		return nil
+	}
+	var out []string
+	var walk func(reflect.Type)
+	walk = func(t reflect.Type) {
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			tag := f.Tag.Get("json")
+			name, _, _ := strings.Cut(tag, ",")
+			ft := f.Type
+			if ft.Kind() == reflect.Pointer {
+				ft = ft.Elem() // encoding/json flattens an embedded *Struct too
+			}
+			switch {
+			case tag == "-":
+			case f.Anonymous && name == "" && ft.Kind() == reflect.Struct:
+				walk(ft)
+			case !f.IsExported():
+			case name == "":
+				out = append(out, f.Name)
+			default:
+				out = append(out, name)
+			}
+		}
+	}
+	walk(t)
+	return out
+}
+
+// CheckFields refuses, with 400 and the code v1 gives it (IncorrectValueInArray,
+// array `fields`), the first name of fields that is not among the columns of
+// the view. With no columns the route does not know its view, and nothing
+// is refused.
+func CheckFields(fields, columns []string) error {
+	if len(columns) == 0 {
+		return nil
+	}
+	for _, f := range fields {
+		if !slices.Contains(columns, f) {
+			return problem.New(400, "validation", "Bad request",
+				`Invalid value "`+f+`" in array "fields". Valid values: [`+strings.Join(columns, ", ")+`]`).WithCode(problem.CodeArrayValue)
+		}
+	}
+	return nil
 }
 
 // Project keeps only the requested fields (api.list_* has no pFields).
@@ -355,6 +417,10 @@ func (res Resource) List(d Doer, log *slog.Logger) http.HandlerFunc {
 		params, err := query.Parse(r.URL.Query())
 		if err != nil {
 			Fail(w, r, log, problem.New(400, "validation", "Bad request", err.Error()))
+			return
+		}
+		if err := CheckFields(params.Fields, res.Columns); err != nil {
+			Fail(w, r, log, err)
 			return
 		}
 		search, orderby, _ := params.JSONArgs()

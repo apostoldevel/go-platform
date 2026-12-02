@@ -168,7 +168,7 @@ func ListParams(search ...string) []Param {
 		{Name: "sort", In: "query", Schema: String,
 			Description: "Comma-separated properties; a leading - is descending: sort=-created,name."},
 		{Name: "fields", In: "query", Schema: String,
-			Description: "Comma-separated properties to return; the others are left out of each item."},
+			Description: "Comma-separated properties to return; the others are left out of each item. Where the row is described, a name it has not is refused with 400 (ERR-400-065)."},
 		{Name: "page[limit]", In: "query", Schema: map[string]any{"type": "integer", "minimum": 1, "maximum": query.MaxLimit, "default": query.DefaultLimit}, Description: "Page size."},
 		{Name: "page[offset]", In: "query", Schema: map[string]any{"type": "integer", "minimum": 0, "default": 0}, Description: "Rows to skip."},
 	}

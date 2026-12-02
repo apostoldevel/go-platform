@@ -53,6 +53,7 @@ const (
 	CodeTokenExpired = "ERR-401-008" // a verified token whose time is over
 	CodeJSONEmpty    = "ERR-400-060" // a body that must carry a JSON object is empty (v1: JsonIsEmpty)
 	CodeJSONKey      = "ERR-400-061" // a key the route does not take, in a body or a query (v1: IncorrectJsonKey)
+	CodeArrayValue   = "ERR-400-065" // a value of a list parameter outside the accepted ones, such as a field the view has not (v1: IncorrectValueInArray)
 )
 
 // Catalogue gives the catalogue message of a code, to title a problem the
