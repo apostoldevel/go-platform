@@ -87,24 +87,19 @@ func (m *module) write(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// a journal write is not idempotent by itself — a retried POST is a second row without the key
-	rest.Once(w, r, m.idem, platform.SessionOf(r).Code, raw, m.log, func(w http.ResponseWriter) {
-		var row json.RawMessage
-		err := m.cfg.Doer.Do(r.Context(), platform.SessionOf(r), rest.ReqOf(r, 201, raw), func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			row, err = pgtx.CallRow(ctx, tx, "write_to_log", pgtx.Args{"type": e.Type, "code": e.Code, "scope": e.Scope, "text": e.Text})
-			return err
-		})
+	rest.Once(w, r, m.cfg.Doer, m.idem, raw, m.log, rest.ReqOf(r, 201, raw), func(ctx context.Context, tx pgx.Tx) (*rest.Answer, error) {
+		row, err := pgtx.CallRow(ctx, tx, "write_to_log", pgtx.Args{"type": e.Type, "code": e.Code, "scope": e.Scope, "text": e.Text})
 		if err != nil {
-			rest.Fail(w, r, m.log, err)
-			return
+			return nil, err
 		}
+		a := rest.JSONAnswer(201, row)
 		var written struct {
 			ID int64 `json:"id"`
 		}
 		_ = json.Unmarshal(row, &written)
 		if written.ID > 0 {
-			w.Header().Set("Location", eventLog.Prefix+"/"+strconv.FormatInt(written.ID, 10))
+			a.Header.Set("Location", eventLog.Prefix+"/"+strconv.FormatInt(written.ID, 10))
 		}
-		rest.WriteJSON(w, 201, row)
+		return a, nil
 	})
 }

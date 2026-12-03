@@ -99,22 +99,19 @@ func (m *module) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind, _ := kindOf(b.Type)
-	rest.Once(w, r, m.idem, platform.SessionOf(r).Code, raw, m.log, func(w http.ResponseWriter) {
-		var row json.RawMessage
-		err := m.cfg.Doer.Do(r.Context(), platform.SessionOf(r), rest.ReqOf(r, 201, raw), func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			row, err = pgtx.CallRow(ctx, tx, "new_verification_code", pgtx.Args{"type": kind, "code": b.Code})
-			return err
-		})
+	rest.Once(w, r, m.cfg.Doer, m.idem, raw, m.log, rest.ReqOf(r, 201, raw), func(ctx context.Context, tx pgx.Tx) (*rest.Answer, error) {
+		row, err := pgtx.CallRow(ctx, tx, "new_verification_code", pgtx.Args{"type": kind, "code": b.Code})
 		if err != nil {
-			rest.Fail(w, r, m.log, err)
-			return
+			return nil, err
 		}
+		a := rest.JSONAnswer(201, row)
 		if loc := rest.LocationOf(codes, row); loc != "" {
-			w.Header().Set("Location", loc)
+			a.Header.Set("Location", loc)
 		}
-		rest.SetETag(w, row)
-		rest.WriteJSON(w, 201, row)
+		if tag := rest.ETagOf(row); tag != "" {
+			a.Header.Set("ETag", tag)
+		}
+		return a, nil
 	})
 }
 

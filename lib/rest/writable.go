@@ -144,22 +144,19 @@ func (wr Writable) Create(d Doer, idem *Idempotency, log *slog.Logger) http.Hand
 		if wr.Defaults != nil {
 			wr.Defaults(b)
 		}
-		Once(w, r, idem, platform.SessionOf(r).Code, raw, log, func(w http.ResponseWriter) {
-			var row json.RawMessage
-			err := d.Do(r.Context(), platform.SessionOf(r), ReqOf(r, 201, wr.logged(raw)), func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				row, err = wr.create(ctx, tx, b)
-				return err
-			})
+		Once(w, r, d, idem, raw, log, ReqOf(r, 201, wr.logged(raw)), func(ctx context.Context, tx pgx.Tx) (*Answer, error) {
+			row, err := wr.create(ctx, tx, b)
 			if err != nil {
-				Fail(w, r, log, err)
-				return
+				return nil, err
 			}
+			a := JSONAnswer(201, row)
 			if loc := LocationOf(wr.Resource, row); loc != "" {
-				w.Header().Set("Location", loc)
+				a.Header.Set("Location", loc)
 			}
-			SetETag(w, row)
-			WriteJSON(w, 201, row)
+			if tag := ETagOf(row); tag != "" {
+				a.Header.Set("ETag", tag)
+			}
+			return a, nil
 		})
 	}
 }

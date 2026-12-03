@@ -6,11 +6,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/apostoldevel/go-platform/lib/pgtx"
+	"github.com/apostoldevel/go-platform/lib/pgtx/pgtxtest"
 	"github.com/apostoldevel/go-platform/lib/problem"
 	"github.com/apostoldevel/go-platform/lib/rest"
 	"github.com/jackc/pgx/v5"
@@ -167,58 +169,136 @@ func TestIfMatch_StarMatchesAnyRow(t *testing.T) {
 	}
 }
 
-// The key of a stored answer is (user, resource path, Idempotency-Key): the
-// same key on two resources of one session is two answers, not a conflict.
-func TestIdempotency_KeyIsPerResource(t *testing.T) {
-	idem := rest.NewIdempotency(time.Hour)
-	users := rest.IdemScope(httptest.NewRequest("POST", "/api/v2/users", nil), "u1")
-	groups := rest.IdemScope(httptest.NewRequest("POST", "/api/v2/groups", nil), "u1")
-	c := &rest.Capture{ResponseWriter: httptest.NewRecorder()}
-	c.WriteHeader(201)
-	idem.Store(users, "k", []byte(`{"a":1}`), c)
-	if _, conflict := idem.Lookup(groups, "k", []byte(`{"b":2}`)); conflict {
-		t.Fatal("conflict across resources")
+// onceRig is a service of two instances on one database (pgtxtest.IdemDB):
+// call goes through instance n, act counts its runs.
+type onceRig struct {
+	db   *pgtxtest.IdemDB
+	inst [2]rest.Doer
+	runs int
+}
+
+func newOnceRig() *onceRig {
+	r := &onceRig{db: pgtxtest.NewIdemDB()}
+	r.inst = [2]rest.Doer{r.db.Doer(nil), r.db.Doer(nil)}
+	return r
+}
+
+// call is one POST through instance n; act answers status (or the error when
+// fail is set) and, when inner is set, makes another request with the same
+// key from inside the action — a request that arrives while the first is in
+// flight.
+func (r *onceRig) call(n int, path, body, key string, status int, fail error, inner func()) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", path, strings.NewReader(body))
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
 	}
-	if rec, conflict := idem.Lookup(users, "k", []byte(`{"a":1}`)); conflict || rec == nil {
-		t.Fatal("replay lost")
+	rec := httptest.NewRecorder()
+	rest.Once(rec, req, r.inst[n], rest.NewIdempotency(time.Hour), []byte(body), nil, &pgtx.Request{Method: "POST", Path: path},
+		func(context.Context, pgx.Tx) (*rest.Answer, error) {
+			r.runs++
+			if inner != nil {
+				inner()
+			}
+			if fail != nil {
+				return nil, fail
+			}
+			a := rest.JSONAnswer(status, []byte(`{"n":`+strconv.Itoa(r.runs)+`}`))
+			a.Header.Set("Location", path+"/"+strconv.Itoa(r.runs))
+			return a, nil
+		})
+	return rec
+}
+
+// The key of a stored answer lives in the database, not in the process: the
+// same key and body through the other instance replays the answer — body and
+// headers as first given — without running the action; no key, no store.
+func TestOnce_ReplaysAcrossInstances(t *testing.T) {
+	r := newOnceRig()
+	first := r.call(0, "/api/v2/xs", `{"a":1}`, "k", 201, nil, nil)
+	second := r.call(1, "/api/v2/xs", `{"a":1}`, "k", 201, nil, nil)
+	if r.runs != 1 || r.db.Rows() != 1 {
+		t.Fatalf("the action ran %d times, %d rows — want 1, 1", r.runs, r.db.Rows())
 	}
-	if _, conflict := idem.Lookup(users, "k", []byte(`{"a":2}`)); !conflict {
-		t.Fatal("different body under the same key must conflict")
+	if second.Code != 201 || second.Body.String() != first.Body.String() || second.Header().Get("Location") != first.Header().Get("Location") ||
+		second.Header().Get("Content-Type") != "application/json" || second.Header().Get("Idempotency-Replayed") != "true" || first.Header().Get("Idempotency-Replayed") != "" {
+		t.Fatalf("replay differs: %d %q %v / %d %q %v", second.Code, second.Body, second.Header(), first.Code, first.Body, first.Header())
+	}
+	r.call(0, "/api/v2/xs", `{"a":1}`, "", 201, nil, nil)
+	r.call(1, "/api/v2/xs", `{"a":1}`, "", 201, nil, nil)
+	if r.runs != 3 || r.db.Rows() != 1 {
+		t.Fatalf("without a key every call runs: runs=%d rows=%d", r.runs, r.db.Rows())
 	}
 }
 
-// Once wraps a POST: no key — run; key with the same body — replay without
-// running; key with another body — 409 without running; a 5xx is not stored.
-func TestOnce_ReplaysConflictsAndForgets5xx(t *testing.T) {
-	idem := rest.NewIdempotency(time.Hour)
-	runs := 0
-	call := func(body, key string, status int) *httptest.ResponseRecorder {
-		req := httptest.NewRequest("POST", "/api/v2/xs", strings.NewReader(body))
-		if key != "" {
-			req.Header.Set("Idempotency-Key", key)
+// Another body under the key is 409 and the action does not run; the same key
+// on another resource is another answer.
+func TestOnce_ConflictAndScope(t *testing.T) {
+	r := newOnceRig()
+	r.call(0, "/api/v2/xs", `{"a":1}`, "k", 201, nil, nil)
+	if rec := r.call(1, "/api/v2/xs", `{"a":2}`, "k", 201, nil, nil); r.runs != 1 || rec.Code != 409 {
+		t.Fatalf("another body: runs=%d %d", r.runs, rec.Code)
+	}
+	if rec := r.call(1, "/api/v2/ys", `{"a":2}`, "k", 201, nil, nil); r.runs != 2 || rec.Code != 201 || r.db.Rows() != 2 {
+		t.Fatalf("another resource: runs=%d %d rows=%d", r.runs, rec.Code, r.db.Rows())
+	}
+}
+
+// A failed action takes its claim with it: nothing is stored and the retry
+// runs again — on this instance and on the other — whatever the failure.
+func TestOnce_FailureIsNotStored(t *testing.T) {
+	r := newOnceRig()
+	for i, fail := range []error{problem.New(500, "internal", "Internal error", "deadlock"), problem.New(400, "validation", "Bad request", "no")} {
+		k, rows := "k"+strconv.Itoa(i), r.db.Rows()
+		if rec := r.call(0, "/api/v2/xs", `{"b":1}`, k, 201, fail, nil); rec.Code != fail.(*problem.Problem).Status || r.db.Rows() != rows {
+			t.Fatalf("failure: %d rows %d→%d", rec.Code, rows, r.db.Rows())
 		}
-		rec := httptest.NewRecorder()
-		rest.Once(rec, req, idem, "u1", []byte(body), nil, func(w http.ResponseWriter) {
-			runs++
-			w.WriteHeader(status)
-		})
-		return rec
+		before := r.runs
+		if rec := r.call(1, "/api/v2/xs", `{"b":1}`, k, 201, nil, nil); r.runs != before+1 || rec.Code != 201 || rec.Header().Get("Idempotency-Replayed") != "" {
+			t.Fatalf("the retry after a failure: runs %d→%d %d %v", before, r.runs, rec.Code, rec.Header())
+		}
 	}
-	call(`{"a":1}`, "", 201)
-	call(`{"a":1}`, "", 201)
-	if runs != 2 {
-		t.Fatalf("without a key every call runs: %d", runs)
+}
+
+// A request that meets the key while the first one is still in flight does
+// not run its action: 409, and the first one still commits its answer.
+func TestOnce_InFlightKeyIs409(t *testing.T) {
+	r := newOnceRig()
+	var inner *httptest.ResponseRecorder
+	first := r.call(0, "/api/v2/xs", `{"a":1}`, "k", 201, nil, func() {
+		inner = r.call(1, "/api/v2/xs", `{"a":1}`, "k", 201, nil, nil)
+	})
+	if inner.Code != 409 || r.runs != 1 || first.Code != 201 || r.db.Rows() != 1 {
+		t.Fatalf("in flight: inner %d, runs %d, first %d, rows %d", inner.Code, r.runs, first.Code, r.db.Rows())
 	}
-	call(`{"a":1}`, "k", 201)
-	if rec := call(`{"a":1}`, "k", 201); runs != 3 || rec.Header().Get("Idempotency-Replayed") != "true" || rec.Code != 201 {
-		t.Fatalf("replay: runs=%d %d %v", runs, rec.Code, rec.Header())
+	if again := r.call(1, "/api/v2/xs", `{"a":1}`, "k", 201, nil, nil); again.Code != 201 || again.Header().Get("Idempotency-Replayed") != "true" || r.runs != 1 {
+		t.Fatalf("after the first committed: %d %v runs %d", again.Code, again.Header(), r.runs)
 	}
-	if rec := call(`{"a":2}`, "k", 201); runs != 3 || rec.Code != 409 {
-		t.Fatalf("conflict: runs=%d %d", runs, rec.Code)
+}
+
+// A key the database would refuse is refused before it, as 400, and nothing runs.
+func TestOnce_KeyTooLongIs400(t *testing.T) {
+	r := newOnceRig()
+	if rec := r.call(0, "/api/v2/xs", `{"a":1}`, strings.Repeat("k", rest.MaxIdempotencyKey+1), 201, nil, nil); rec.Code != 400 || r.runs != 0 {
+		t.Fatalf("%d runs=%d", rec.Code, r.runs)
 	}
-	call(`{"b":1}`, "k5", 500)
-	if rec := call(`{"b":1}`, "k5", 201); runs != 5 || rec.Header().Get("Idempotency-Replayed") != "" {
-		t.Fatalf("a 5xx must not be replayed: runs=%d %v", runs, rec.Header())
+	if rec := r.call(0, "/api/v2/xs", `{"a":1}`, strings.Repeat("k", rest.MaxIdempotencyKey), 201, nil, nil); rec.Code != 201 {
+		t.Fatalf("the longest key: %d", rec.Code)
+	}
+}
+
+// noStore is a Doer whose database has no store (before db-platform 1.2.52):
+// the key is not honoured and the action runs as without it.
+type noStore struct{ rest.Doer }
+
+func (noStore) HasIdempotency() bool { return false }
+
+func TestOnce_DatabaseWithoutStoreRunsTheAction(t *testing.T) {
+	r := newOnceRig()
+	r.inst[0] = noStore{r.inst[0]}
+	r.call(0, "/api/v2/xs", `{"a":1}`, "k", 201, nil, nil)
+	r.call(0, "/api/v2/xs", `{"a":1}`, "k", 201, nil, nil)
+	if r.runs != 2 || r.db.Rows() != 0 {
+		t.Fatalf("runs=%d rows=%d", r.runs, r.db.Rows())
 	}
 }
 

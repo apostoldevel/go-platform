@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -21,7 +22,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	platform "github.com/apostoldevel/go-platform"
@@ -516,10 +516,6 @@ func IfMatch(r *http.Request, current json.RawMessage) error {
 
 // ── Idempotency-Key ────────────────────────────────────────────────────
 
-// IdemScope is the first half of an idempotency key: the user and the
-// resource path — the same Idempotency-Key on two resources is two answers.
-func IdemScope(r *http.Request, user string) string { return user + "\x00" + r.URL.Path }
-
 // SetETag sets the ETag of a row when it has one.
 func SetETag(w http.ResponseWriter, row json.RawMessage) {
 	if tag := ETagOf(row); tag != "" {
@@ -527,108 +523,149 @@ func SetETag(w http.ResponseWriter, row json.RawMessage) {
 	}
 }
 
-// Idempotency stores the answer of a POST per (scope, key) for a TTL and
-// replays it for the same body; a different body under the same key is 409.
-// In the memory of the process — a shared store is a later change.
+// Idempotency is the policy of the Idempotency-Key of a POST: how long the
+// database keeps the answer. The answers themselves live in the database
+// (gateway.idempotency, db-platform 1.2.52), shared by every instance of the
+// module and surviving a restart; a nil *Idempotency turns the key off.
 type Idempotency struct {
-	mu  sync.Mutex
 	ttl time.Duration
-	m   map[string]*Stored
 }
 
-// Stored is one captured answer.
-type Stored struct {
-	hash   string
-	status int
-	header http.Header
-	body   []byte
-	at     time.Time
+// NewIdempotency makes the policy: the answer of a key is kept for ttl.
+func NewIdempotency(ttl time.Duration) *Idempotency { return &Idempotency{ttl: ttl} }
+
+var errNoAnswer = errors.New("rest: the action returned no answer")
+
+// MaxIdempotencyScope is the longest request path the database takes as the scope of a key.
+const MaxIdempotencyScope = 1024
+
+// MaxIdempotencyKey is the longest Idempotency-Key the database takes.
+const MaxIdempotencyKey = 255
+
+// IdemAware is implemented by a Doer that knows whether its database has the
+// store; a Doer that does not say (a test double) is taken to have it.
+type IdemAware interface{ HasIdempotency() bool }
+
+// Answer is the whole answer of a request that writes: what Once sends and,
+// under an Idempotency-Key, what the database keeps for the replay.
+type Answer struct {
+	Status int
+	Header http.Header
+	Body   []byte
 }
 
-// NewIdempotency makes a store with the TTL.
-func NewIdempotency(ttl time.Duration) *Idempotency {
-	return &Idempotency{ttl: ttl, m: map[string]*Stored{}}
+// JSONAnswer is a JSON answer with the status.
+func JSONAnswer(status int, body []byte) *Answer {
+	return &Answer{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}
 }
 
-// Lookup returns the stored answer for (scope, key) with this body, or
-// conflict=true when the key was used with another body.
-func (i *Idempotency) Lookup(scope, key string, body []byte) (rec *Stored, conflict bool) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	s, ok := i.m[scope+"\x00"+key]
-	if !ok || time.Since(s.at) > i.ttl {
-		return nil, false
-	}
-	if s.hash != hashOf(body) {
-		return nil, true
-	}
-	return s, false
-}
-
-// Store keeps what the Capture saw.
-func (i *Idempotency) Store(scope, key string, body []byte, c *Capture) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if len(i.m) > 10000 { // crude bound; the shared store replaces this
-		for k, v := range i.m {
-			if time.Since(v.at) > i.ttl {
-				delete(i.m, k)
-			}
-		}
-	}
-	i.m[scope+"\x00"+key] = &Stored{hash: hashOf(body), status: c.Status, header: c.Header().Clone(), body: c.body, at: time.Now()}
-}
-
-// Once runs a POST under its Idempotency-Key: with no key, or no store, it
-// simply runs; the same key with the same body replays the stored answer;
-// another body under the key is 409; a 5xx answer is not stored — the retry
-// must reach the database. user scopes the key with the path (IdemScope).
-func Once(w http.ResponseWriter, r *http.Request, idem *Idempotency, user string, raw []byte, log *slog.Logger, do func(http.ResponseWriter)) {
-	key := r.Header.Get("Idempotency-Key")
-	if key == "" || idem == nil {
-		do(w)
-		return
-	}
-	scope := IdemScope(r, user)
-	if rec, conflict := idem.Lookup(scope, key, raw); conflict {
-		Fail(w, r, log, problem.New(409, "conflict", "Conflict", "Idempotency-Key reused with a different body"))
-		return
-	} else if rec != nil {
-		rec.Replay(w)
-		return
-	}
-	cw := &Capture{ResponseWriter: w}
-	do(cw)
-	if cw.Status < 500 {
-		idem.Store(scope, key, raw, cw)
-	}
-}
-
-// Replay writes the stored answer with Idempotency-Replayed: true.
-func (s *Stored) Replay(w http.ResponseWriter) {
-	for k, v := range s.header {
+// Write sends the answer; replayed marks it with Idempotency-Replayed.
+func (a *Answer) Write(w http.ResponseWriter, replayed bool) {
+	for k, v := range a.Header {
 		w.Header()[k] = v
 	}
-	w.Header().Set("Idempotency-Replayed", "true")
-	w.WriteHeader(s.status)
-	_, _ = w.Write(s.body)
-}
-
-// Capture records status and body on the way to the client.
-type Capture struct {
-	http.ResponseWriter
-	Status int
-	body   []byte
-}
-
-// WriteHeader records the status.
-func (c *Capture) WriteHeader(code int) { c.Status = code; c.ResponseWriter.WriteHeader(code) }
-
-// Write records the body.
-func (c *Capture) Write(b []byte) (int, error) {
-	if c.Status == 0 {
-		c.Status = 200
+	if replayed {
+		w.Header().Set("Idempotency-Replayed", "true")
 	}
-	c.body = append(c.body, b...)
-	return c.ResponseWriter.Write(b)
+	w.WriteHeader(a.Status)
+	_, _ = w.Write(a.Body)
+}
+
+// idemState is the row api.idempotency_begin answers with.
+type idemState struct {
+	State  string          `json:"state"`
+	Status int             `json:"status"`
+	Header json.RawMessage `json:"header"`
+	Body   *string         `json:"body"`
+}
+
+// Once runs a POST that writes under its Idempotency-Key. act is the action:
+// it runs inside the request transaction and returns the answer it will give.
+//
+// With no key (or no policy, or a database without the store) act just runs.
+// With a key the transaction begins with api.idempotency_begin: a key that
+// is new runs act and stores its answer in the same transaction
+// (api.idempotency_complete), so the key and the action commit or vanish
+// together; a key already answered replays that answer without running act;
+// another body under the key is 409; a key whose first request is still in
+// flight is waited for on the database's unique index and, after the wait,
+// 409. An action that fails rolls the claim back with it — the answer of a
+// failure is not stored and the retry runs again. The transaction is at READ
+// COMMITTED: under REPEATABLE READ a claim committed after the snapshot is a
+// serialization failure, not a replay.
+func Once(w http.ResponseWriter, r *http.Request, d Doer, idem *Idempotency, raw []byte, log *slog.Logger, req *pgtx.Request, act func(context.Context, pgx.Tx) (*Answer, error)) {
+	var ans *Answer
+	replayed := false
+	key := r.Header.Get("Idempotency-Key")
+	if aw, ok := d.(IdemAware); key == "" || idem == nil || (ok && !aw.HasIdempotency()) {
+		err := d.Do(r.Context(), platform.SessionOf(r), req, func(ctx context.Context, tx pgx.Tx) (err error) {
+			if ans, err = act(ctx, tx); err == nil && ans == nil {
+				err = errNoAnswer
+			}
+			return err
+		})
+		if err != nil {
+			Fail(w, r, log, err)
+			return
+		}
+		ans.Write(w, false)
+		return
+	}
+	if len(r.URL.Path) > MaxIdempotencyScope {
+		Fail(w, r, log, problem.New(400, "validation", "Bad request", "the path is too long for an Idempotency-Key"))
+		return
+	}
+	if len(key) > MaxIdempotencyKey {
+		Fail(w, r, log, problem.New(400, "validation", "Bad request", "Idempotency-Key is longer than "+strconv.Itoa(MaxIdempotencyKey)+" characters"))
+		return
+	}
+	scope := r.URL.Path
+	err := d.Do(r.Context(), platform.SessionOf(r), req, func(ctx context.Context, tx pgx.Tx) error {
+		ans, replayed = nil, false
+		row, err := pgtx.CallRow(ctx, tx, "idempotency_begin", pgtx.Args{"scope": scope, "key": key, "hash": hashOf(raw), "ttl": int(idem.ttl / time.Second)})
+		if err != nil {
+			return err
+		}
+		var st idemState
+		if err := json.Unmarshal(row, &st); err != nil {
+			return err
+		}
+		switch st.State {
+		case "new":
+		case "replay":
+			a := &Answer{Status: st.Status, Header: http.Header{}}
+			if st.Body != nil {
+				a.Body = []byte(*st.Body)
+			}
+			if len(st.Header) > 0 {
+				if err := json.Unmarshal(st.Header, &a.Header); err != nil {
+					return err
+				}
+			}
+			ans, replayed = a, true
+			return nil
+		case "mismatch":
+			return problem.New(409, "conflict", "Conflict", "Idempotency-Key reused with a different body")
+		case "busy":
+			return problem.New(409, "conflict", "Conflict", "a request with this Idempotency-Key is still in progress")
+		default:
+			return fmt.Errorf("rest: api.idempotency_begin answered state %q", st.State)
+		}
+		if ans, err = act(ctx, tx); err != nil {
+			return err
+		} else if ans == nil {
+			return errNoAnswer
+		}
+		hdr, err := json.Marshal(ans.Header)
+		if err != nil {
+			return err
+		}
+		_, err = pgtx.CallRow(ctx, tx, "idempotency_complete", pgtx.Args{"scope": scope, "key": key, "status": ans.Status, "header": json.RawMessage(hdr), "body": string(ans.Body)})
+		return err
+	})
+	if err != nil {
+		Fail(w, r, log, err)
+		return
+	}
+	ans.Write(w, replayed)
 }

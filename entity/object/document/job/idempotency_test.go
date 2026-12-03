@@ -2,64 +2,62 @@ package job
 
 import (
 	"bytes"
-	"context"
+	"encoding/json"
 	"testing"
 
-	"github.com/apostoldevel/go-platform/lib/pgtx"
-	"github.com/apostoldevel/go-platform/lib/problem"
-	"github.com/jackc/pgx/v5"
+	"github.com/apostoldevel/go-platform/lib/pgtx/pgtxtest"
 )
 
-// replayDoer counts how many times the database was reached.
-type replayDoer struct{ calls int }
-
-func (r *replayDoer) Do(ctx context.Context, s pgtx.Session, req *pgtx.Request, fn func(context.Context, pgx.Tx) error) error {
-	r.calls++
-	return errFakeCreated
-}
+const jobID = "7f3a0000-0000-4000-8000-0000000000aa"
 
 // Idempotency-Key replay is rest.Writable.Create's, wired like the rest of
-// the form: same body replays the stored answer without a second call.
-func TestIdempotencyKey_ReplaysStoredResponse(t *testing.T) {
-	d := &replayDoer{}
-	h := srv(t, New(Config{Doer: d}))
+// the form: the same body under the same key replays the stored answer
+// through the other instance of the service, with no second add_job — the
+// store is the database's (pgtxtest.IdemDB keeps its contract).
+func TestIdempotencyKey_ReplaysStoredResponseOnAnotherInstance(t *testing.T) {
+	db := pgtxtest.NewIdemDB()
+	adds := 0
+	next := func(fn string, _ map[string]any) (json.RawMessage, error) {
+		if fn == "add_job" {
+			adds++
+			return json.RawMessage(`"` + jobID + `"`), nil
+		}
+		return json.RawMessage(`{"id":"` + jobID + `","code":"j1","udate":"2026-12-03T10:00:00"}`), nil
+	}
+	a, b := srv(t, New(Config{Doer: db.Doer(next)})), srv(t, New(Config{Doer: db.Doer(next)}))
 	hdr := []string{"Idempotency-Key", "k1"}
 	body := `{"code":"j1","scheduler":"7f3a0000-0000-4000-8000-000000000001","program":"7f3a0000-0000-4000-8000-000000000002"}`
-	first := do(h, "POST", Prefix, body, hdr...)
-	second := do(h, "POST", Prefix, body, hdr...)
-	if d.calls != 1 {
-		t.Fatalf("db calls %d, want 1", d.calls)
+	first := do(a, "POST", Prefix, body, hdr...)
+	second := do(b, "POST", Prefix, body, hdr...)
+	if first.Code != 201 || adds != 1 || db.Rows() != 1 {
+		t.Fatalf("first %d %s, add_job ran %d times, %d rows — want 201, 1, 1", first.Code, first.Body, adds, db.Rows())
 	}
-	if first.Code != second.Code || !bytes.Equal(first.Body.Bytes(), second.Body.Bytes()) {
-		t.Fatalf("replay differs: %d/%d %s/%s", first.Code, second.Code, first.Body, second.Body)
+	if first.Code != second.Code || !bytes.Equal(first.Body.Bytes(), second.Body.Bytes()) || first.Header().Get("Location") != second.Header().Get("Location") || second.Header().Get("ETag") != first.Header().Get("ETag") {
+		t.Fatalf("replay differs: %d/%d %s/%s %v/%v", first.Code, second.Code, first.Body, second.Body, first.Header(), second.Header())
 	}
 	if second.Header().Get("Idempotency-Replayed") != "true" {
 		t.Fatal("replay must be marked")
 	}
 }
 
-type statusDoer struct {
-	calls int
-	err   error
-}
-
-func (d *statusDoer) Do(ctx context.Context, s pgtx.Session, req *pgtx.Request, fn func(context.Context, pgx.Tx) error) error {
-	d.calls++
-	return d.err
-}
-
-// A 5xx is not stored: the next request with the same key retries.
-func TestIdempotencyKey_5xxIsNotStored(t *testing.T) {
-	d := &statusDoer{err: problem.New(500, "internal", "Internal error", "deadlock")}
-	h := srv(t, New(Config{Doer: d}))
+// A failure is not stored, whoever raised it: the next request with the same
+// key runs again.
+func TestIdempotencyKey_FailureIsNotStored(t *testing.T) {
+	db := pgtxtest.NewIdemDB()
+	adds := 0
+	next := func(fn string, _ map[string]any) (json.RawMessage, error) {
+		adds++
+		return nil, errFakeCreated
+	}
+	h := srv(t, New(Config{Doer: db.Doer(next)}))
 	hdr := []string{"Idempotency-Key", "k5"}
 	body := `{"code":"j1","scheduler":"7f3a0000-0000-4000-8000-000000000001","program":"7f3a0000-0000-4000-8000-000000000002"}`
 	first := do(h, "POST", Prefix, body, hdr...)
 	second := do(h, "POST", Prefix, body, hdr...)
-	if first.Code != 500 || second.Code != 500 || d.calls != 2 {
-		t.Fatalf("%d/%d calls=%d — a 5xx must be retried, not replayed", first.Code, second.Code, d.calls)
+	if first.Code != 422 || second.Code != 422 || adds != 2 || db.Rows() != 0 {
+		t.Fatalf("%d/%d adds=%d rows=%d — a failure must be retried, not replayed", first.Code, second.Code, adds, db.Rows())
 	}
 	if second.Header().Get("Idempotency-Replayed") != "" {
-		t.Fatal("5xx replayed")
+		t.Fatal("failure replayed")
 	}
 }

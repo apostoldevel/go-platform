@@ -86,7 +86,7 @@ func (m *module) docs() []openapi.Doc {
 			Summary:     "Create a resource",
 			Description: "api.set_resource with no id. The texts are written for locale_code, or for the session's locale when it is absent." + admin + " One request is one transaction; the answer is the new resource.",
 			Params: []openapi.Param{{Name: "Idempotency-Key", In: "header", Schema: openapi.String,
-				Description: "Optional. The same key with the same body replays the stored answer (marked Idempotency-Replayed: true) for 24 hours; the same key with another body is 409. A key is scoped to the session and the path; a 5xx answer is not stored. The store is in the memory of one service process: a replay is not found after a restart, nor on another instance."}},
+				Description: openapi.IdempotencyKeyDescription}},
 			Body: &openapi.Body{Required: true, Schema: in},
 			OK: []openapi.Response{{Status: "201", Description: "Created.", Schema: row, Headers: []openapi.Header{
 				{Name: "Location", Description: "Path of the new resource.", Schema: openapi.String}, etag}}},

@@ -74,6 +74,10 @@ type Features struct {
 	LogRequest     bool // api.log_request(method, path, payload, status, runtime, request_id)
 	LogRequestErr  bool // … plus a seventh pError (db-platform 1.2.24): the catalogue code of a refusal, under _request.error
 	ParseMessage   bool // api.parse_message — the catalogue cut done by the database
+	// Idempotency: api.idempotency_begin and api.idempotency_complete (db-platform
+	// 1.2.52) — the shared store of the Idempotency-Key. Present, not
+	// executable by the role: the daemon role reaches them through daemon.call
+	Idempotency bool
 	// Daemon: daemon.begin, call, end, error and routes (db-platform 1.2.31)
 	// exist and the connection's role may execute them — the request road
 	// Do takes, and the only one open to the daemon role
@@ -158,7 +162,7 @@ func (r *Runner) Detect(ctx context.Context) error {
 	rows, err := r.Pool.Query(ctx, `SELECT n.nspname, p.proname, p.pronargs,
 	       has_schema_privilege(p.pronamespace, 'USAGE') AND has_function_privilege(p.oid, 'EXECUTE')
 	  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-	 WHERE n.nspname = 'api' AND p.proname IN ('authorize_local', 'log_request', 'parse_message')
+	 WHERE n.nspname = 'api' AND p.proname IN ('authorize_local', 'log_request', 'parse_message', 'idempotency_begin', 'idempotency_complete')
 	    OR n.nspname = 'daemon' AND p.proname = ANY ($1)`, daemonRoad)
 	if err != nil {
 		return err
@@ -176,6 +180,9 @@ func (r *Runner) Detect(ctx context.Context) error {
 		return err
 	}
 	r.Features = featuresFrom(procs)
+	if !r.Features.Idempotency && r.Logger != nil {
+		r.Logger.Warn("the database has no Idempotency-Key store (db-platform 1.2.52): a key is not honoured")
+	}
 	r.loadTitles(ctx)
 	return nil
 }
@@ -223,6 +230,7 @@ func (r *Runner) loadTitles(ctx context.Context) {
 
 func featuresFrom(procs []proc) Features {
 	var f Features
+	var beginSeen, completeSeen bool
 	road := map[string]bool{}
 	for _, p := range procs {
 		if p.schema == "daemon" {
@@ -240,8 +248,13 @@ func featuresFrom(procs []proc) Features {
 			f.LogRequestErr = f.LogRequestErr || p.nargs >= 7
 		case "parse_message":
 			f.ParseMessage = true
+		case "idempotency_begin":
+			beginSeen = true
+		case "idempotency_complete":
+			completeSeen = true
 		}
 	}
+	f.Idempotency = beginSeen && completeSeen
 	f.Daemon = true
 	for _, name := range daemonRoad {
 		f.Daemon = f.Daemon && road[name]
@@ -414,6 +427,10 @@ func repeatableRead(ctx context.Context) bool {
 	v, _ := ctx.Value(isoKey{}).(bool)
 	return v
 }
+
+// HasIdempotency tells rest.Once whether the database has the shared store of
+// the Idempotency-Key (rest.IdemAware).
+func (r *Runner) HasIdempotency() bool { return r.Features.Idempotency }
 
 // Do runs fn inside the request transaction. The error returned is always a
 // *problem.Problem when the request failed for the client's reasons, so the
