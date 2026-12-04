@@ -445,3 +445,20 @@ func TestList_UnknownFieldIs400WithoutDB(t *testing.T) {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 }
+
+// A secret is hidden whatever the case of its key — the decoder reads "OLD" as
+// "old" — and under every duplicate; what is not a secret is kept.
+func TestRedact(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{`{"old":"a","new":"b","x":1}`, `{"new":"***","old":"***","x":1}`},
+		{`{"OLD":"a","New":"b"}`, `{"New":"***","OLD":"***"}`},
+		{`{"old":"decoy","Old":"real"}`, `{"Old":"***","old":"***"}`},
+		{`{"x":1}`, `{"x":1}`},
+		{``, ``},
+		{`["old"]`, ``},
+	} {
+		if got := string(rest.Redact([]byte(c.in), "old", "new")); got != c.want {
+			t.Errorf("%s: %s, want %s", c.in, got, c.want)
+		}
+	}
+}

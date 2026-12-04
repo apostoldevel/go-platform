@@ -26,7 +26,7 @@ func TestModule_NameAndRoutes(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	m.Routes(mux)
-	for _, w := range []string{"GET /api/v2/me", "PATCH /api/v2/me", "POST /api/v2/me/signout"} {
+	for _, w := range []string{"GET /api/v2/me", "PATCH /api/v2/me", "POST /api/v2/me/signout", "GET /api/v2/me/areas", "GET /api/v2/me/interfaces", "GET /api/v2/me/classes", "POST /api/v2/me/actions/change-password"} {
 		method, pattern, _ := strings.Cut(w, " ")
 		r, _ := http.NewRequest(method, "http://x"+pattern, nil)
 		if _, got := mux.Handler(r); got != w {
@@ -199,5 +199,96 @@ func TestSignout_Answers204WithoutABody(t *testing.T) {
 		if rec.Code != 204 || rec.Body.Len() != 0 || !ran {
 			t.Fatalf("%q: %d %q ran=%v", body, rec.Code, rec.Body, ran)
 		}
+	}
+}
+
+// seen is a Doer that keeps the request the handler described and the calls it
+// made, over the same recording transaction as rec.
+type seen struct {
+	rec
+	req *pgtx.Request
+}
+
+func (x *seen) Do(ctx context.Context, _ pgtx.Session, req *pgtx.Request, fn func(context.Context, pgx.Tx) error) error {
+	x.req = req
+	return fn(ctx, &x.rec)
+}
+
+func serve(d Doer, method, path, body string) *httptest.ResponseRecorder {
+	mux := http.NewServeMux()
+	New(Config{Doer: d}).Routes(mux)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+	return w
+}
+
+// The two lists and the class tree call functions that take no user: the
+// caller's own areas and interfaces, and the class tree from a parent or from
+// the roots.
+func TestOwnLists_CallTheFunctionsWithoutAUser(t *testing.T) {
+	const parent = "7f3a0000-0000-4000-8000-000000000001"
+	for _, c := range []struct {
+		path, sql string
+		args      []any
+	}{
+		{"/api/v2/me/areas", "SELECT to_json(t) FROM api.my_member_area() t", nil},
+		{"/api/v2/me/interfaces", "SELECT to_json(t) FROM api.my_member_interface() t", nil},
+		{"/api/v2/me/classes", "SELECT to_json(t) FROM api.class(pparent => $1) t", []any{nil}},
+		{"/api/v2/me/classes?parent=" + parent, "SELECT to_json(t) FROM api.class(pparent => $1) t", []any{parent}},
+	} {
+		d := &seen{}
+		if w := serve(d, "GET", c.path, ""); w.Code != 200 {
+			t.Fatalf("%s: %d %s", c.path, w.Code, w.Body)
+		}
+		if len(d.sql) != 1 || d.sql[0] != c.sql || !reflect.DeepEqual(d.args[0], c.args) && !(len(d.args[0]) == 0 && len(c.args) == 0) {
+			t.Errorf("%s: %v %#v", c.path, d.sql, d.args)
+		}
+	}
+	if w := serve(noDB{t}, "GET", "/api/v2/me/classes?parent=root", ""); w.Code != 400 {
+		t.Fatalf("a parent that is not a UUID: %d %s", w.Code, w.Body)
+	}
+}
+
+// POST /me/actions/change-password decides its body before the database, takes
+// no user id, and answers 204.
+func TestChangePassword_BodyIsDecidedBeforeTheDatabase(t *testing.T) {
+	for name, body := range map[string]string{
+		"no body":       ``,
+		"no new":        `{"old":"a"}`,
+		"no old":        `{"new":"b"}`,
+		"empty new":     `{"old":"a","new":""}`,
+		"null old":      `{"old":null,"new":"b"}`,
+		"a user id":     `{"id":"7f3a0000-0000-4000-8000-000000000001","old":"a","new":"b"}`,
+		"not an object": `["a","b"]`,
+	} {
+		if w := serve(noDB{t}, "POST", "/api/v2/me/actions/change-password", body); w.Code != 400 {
+			t.Fatalf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+}
+
+func TestChangePassword_CallsOwnFunctionAndHidesTheBody(t *testing.T) {
+	d := &seen{}
+	w := serve(d, "POST", "/api/v2/me/actions/change-password", `{"old":"s3cret-old","new":"s3cret-new"}`)
+	if w.Code != 204 || w.Body.Len() != 0 {
+		t.Fatalf("%d %q", w.Code, w.Body)
+	}
+	if len(d.sql) != 1 || d.sql[0] != "SELECT to_json(t) FROM api.change_my_password(pnewpass => $1, poldpass => $2) t" || !reflect.DeepEqual(d.args[0], []any{"s3cret-new", "s3cret-old"}) {
+		t.Fatalf("%v %v", d.sql, d.args)
+	}
+	if d.req.Status != 204 || strings.Contains(string(d.req.Payload), "s3cret") || !strings.Contains(string(d.req.Payload), `"old":"***"`) || !strings.Contains(string(d.req.Payload), `"new":"***"`) {
+		t.Fatalf("journal body: %d %s", d.req.Status, d.req.Payload)
+	}
+}
+
+// The journal hides the passwords whatever the case of their keys: the body
+// decoder reads "OLD" as "old", so the redaction must too.
+func TestChangePassword_HidesKeysInAnyCase(t *testing.T) {
+	d := &seen{}
+	if w := serve(d, "POST", "/api/v2/me/actions/change-password", `{"OLD":"s3cret-old","New":"s3cret-new"}`); w.Code != 204 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if strings.Contains(string(d.req.Payload), "s3cret") {
+		t.Fatalf("journal body: %s", d.req.Payload)
 	}
 }

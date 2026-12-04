@@ -89,6 +89,36 @@ type Locale struct {
 	Description *string `json:"description" doc:"Description of the locale."`
 }
 
+// ClassAccess is the caller's rights on a class, decoded by DecodeClassAccess.
+type ClassAccess struct {
+	A *bool `json:"a" doc:"Access to the class itself."`
+	C *bool `json:"c" doc:"May create objects of the class."`
+	S *bool `json:"s" doc:"May select objects of the class."`
+	U *bool `json:"u" doc:"May update objects of the class."`
+	D *bool `json:"d" doc:"May delete objects of the class."`
+}
+
+// Class is a row of the view api.class as api.class(parent) gives it.
+type Class struct {
+	ID         string       `json:"id" format:"uuid" doc:"Identifier of the class."`
+	Parent     *string      `json:"parent" format:"uuid" doc:"Parent class, or null for a root."`
+	Entity     *string      `json:"entity" format:"uuid" doc:"Entity the class belongs to."`
+	EntityCode *string      `json:"entitycode" doc:"Code of the entity."`
+	EntityName *string      `json:"entityname" doc:"Name of the entity in the session's locale."`
+	Level      *int32       `json:"level" doc:"Depth in the class tree."`
+	Code       *string      `json:"code" doc:"Code of the class."`
+	Label      *string      `json:"label" doc:"Label of the class in the session's locale."`
+	Abstract   *bool        `json:"abstract" doc:"The class is abstract."`
+	SortList   []int64      `json:"sortlist" doc:"Position in the tree: the order the rows come in."`
+	Access     *ClassAccess `json:"access" doc:"The caller's rights on the class."`
+}
+
+// PasswordInput is the body of POST /me/actions/change-password.
+type PasswordInput struct {
+	Old string `json:"old" doc:"The current password of the caller; not empty."`
+	New string `json:"new" doc:"The new password; not empty."`
+}
+
 // Me is the answer of GET and PATCH /me: the session's state in one object.
 type Me struct {
 	User      *User      `json:"user" doc:"The caller's account."`
@@ -127,7 +157,35 @@ func (m *module) docs() []openapi.Doc {
 		Description: "Body of PATCH /me. At least one key is required, with a value other than null (oper_date alone may be null); a key the schema does not name is refused with 400."}
 	signoutIn := openapi.Schema{Name: "MeSignout", Value: SignoutInput{}, Mode: openapi.Create,
 		Description: "Optional body of POST /me/signout."}
+	area := openapi.Schema{Name: "MeArea", Value: Area{}, Mode: openapi.Row,
+		Description: "An area the caller may enter: a row of the view api.area."}
+	iface := openapi.Schema{Name: "MeInterface", Value: Interface{}, Mode: openapi.Row,
+		Description: "An interface the caller may use: a row of the view api.interface."}
+	class := openapi.Schema{Name: "MeClass", Value: Class{}, Mode: openapi.Row,
+		Description: "A class of the tree with the caller's rights on it: a row of the view api.class."}
+	pwd := openapi.Schema{Name: "MePassword", Value: PasswordInput{}, Mode: openapi.Create,
+		Description: "Body of POST /me/actions/change-password: both keys, not empty; a key the schema does not name is refused with 400."}
 	return []openapi.Doc{
+		{Method: "GET", Path: areasPath, ID: "me_areas", Tag: "me",
+			Summary:     "The areas the caller may enter",
+			Description: "The caller's own areas (api.my_member_area): those of the caller's membership, of the groups the caller belongs to, and their child areas. The list is the caller's own; another user's is an administrator's and is not on this road. Not paged.",
+			OK:          openapi.OK200("The areas.", openapi.Array(area))},
+		{Method: "GET", Path: interfacesPath, ID: "me_interfaces", Tag: "me",
+			Summary:     "The interfaces the caller may use",
+			Description: "The caller's own interfaces (api.my_member_interface): those of the caller's membership and of the groups the caller belongs to. Not paged.",
+			OK:          openapi.OK200("The interfaces.", openapi.Array(iface))},
+		{Method: "GET", Path: classesPath, ID: "me_classes", Tag: "me",
+			Summary:     "The class tree",
+			Description: "The tree of classes from a parent (api.class), each with the caller's rights on it. The catalogue of classes is visible to any session, as v1 /class; changing a class is an administrator's, at /classes. Without parent, the tree from its roots. Not paged.",
+			Params:      []openapi.Param{openapi.QID("parent", false, "The class to start from; the roots when absent. A UUID, anything else is refused with 400.")},
+			OK:          openapi.OK200("The classes, parents before children.", openapi.Array(class)),
+			Bad:         "The parent is not a UUID."},
+		{Method: "POST", Path: changePasswordPath, ID: "me_change_password", Tag: "me",
+			Summary:     "Change the caller's password",
+			Description: "Sets the caller's own password (api.change_my_password): the old one is checked by the database, then the new one is set. No user id is taken: the account is the session's. The request body is kept in the journal with both passwords hidden. A read-only account and the account of an OAuth 2.0 client are refused by the database, with 400 and its reason.",
+			Body:        &openapi.Body{Required: true, Schema: pwd},
+			OK:          []openapi.Response{{Status: "204", Description: "The password is changed."}},
+			Bad:         "No body, or a missing or empty old or new; an unknown key; or the old password is incorrect."},
 		{Method: "POST", Path: signoutPath, ID: "me_signout", Tag: "me",
 			Summary:     "Sign out",
 			Description: "Closes the session the Bearer token was verified for and revokes its tokens (v1 /sign/out under a Bearer); with close_all, every session of the user. The token is refused with 401 on the next request. The request is answered under the session it ended, so the answer carries nothing.",

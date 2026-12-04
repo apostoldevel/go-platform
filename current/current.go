@@ -8,6 +8,11 @@
 // object. The session code itself is never on the wire: v2 knows it from the
 // JWT; neither is a user id: the profile written is the caller's.
 // POST /me/signout ends the session of the token: v1 /sign/out under a Bearer.
+// The caller's own lists and password sit beside it: GET /me/areas and
+// /me/interfaces (the areas and interfaces the caller may enter), GET
+// /me/classes (the class tree, for any session) and POST
+// /me/actions/change-password — each acts for the session's user and takes no
+// user id.
 package current
 
 import (
@@ -43,6 +48,14 @@ const prefix = "/api/v2/me"
 
 // signoutPath is the sign-out of the caller's own session.
 const signoutPath = prefix + "/signout"
+
+// The caller's own lists and the change of the caller's own password.
+const (
+	areasPath          = prefix + "/areas"
+	interfacesPath     = prefix + "/interfaces"
+	classesPath        = prefix + "/classes"
+	changePasswordPath = prefix + "/actions/change-password"
+)
 
 // readMe is the v1 reads as one object: user, area, interface, locale — the
 // first row of api.current_<x>() or null — and the scalar oper_date.
@@ -136,6 +149,54 @@ func (m *module) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+prefix, m.get)
 	mux.HandleFunc("PATCH "+prefix, m.patch)
 	mux.HandleFunc("POST "+signoutPath, m.signout)
+	mux.HandleFunc("GET "+areasPath, rest.CallRowsHandler(m.cfg.Doer, m.log, "my_member_area", nil))
+	mux.HandleFunc("GET "+interfacesPath, rest.CallRowsHandler(m.cfg.Doer, m.log, "my_member_interface", nil))
+	mux.HandleFunc("GET "+classesPath, rest.CallRowsOf(m.cfg.Doer, m.log, "class", classArgs))
+	mux.HandleFunc("POST "+changePasswordPath, m.changePassword)
+}
+
+// classArgs is the parent of GET /me/classes: a UUID, or none for the whole
+// tree from its roots. api.class(pParent) has no default, so the key is
+// always sent — null reads the roots.
+func classArgs(r *http.Request) (pgtx.Args, error) {
+	parent := r.URL.Query().Get("parent")
+	if parent == "" {
+		return pgtx.Args{"parent": nil}, nil
+	}
+	if !rest.IsUUID(parent) {
+		return nil, problem.New(400, "validation", "Bad request", "parent must be a UUID")
+	}
+	return pgtx.Args{"parent": parent}, nil
+}
+
+// passwordBody is what POST /me/actions/change-password takes.
+type passwordBody struct {
+	Old *string `json:"old"`
+	New *string `json:"new"`
+}
+
+// changePassword is POST /me/actions/change-password {old, new}: the
+// caller's own password, by api.change_my_password — no user id on the wire
+// or in the function. The old password is checked by the database; the
+// answer is 204, and the journal keeps the body with both values hidden.
+func (m *module) changePassword(w http.ResponseWriter, r *http.Request) {
+	var b passwordBody
+	raw, err := rest.ReadBody(r, &b)
+	if err == nil && (b.Old == nil || *b.Old == "" || b.New == nil || *b.New == "") {
+		err = problem.New(400, "validation", "Bad request", "old and new passwords are required")
+	}
+	if err != nil {
+		rest.Fail(w, r, m.log, err)
+		return
+	}
+	if err := m.cfg.Doer.Do(r.Context(), platform.SessionOf(r), rest.ReqOf(r, 204, rest.Redact(raw, "old", "new")), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := pgtx.Call(ctx, tx, "change_my_password", pgtx.Args{"oldpass": *b.Old, "newpass": *b.New})
+		return err
+	}); err != nil {
+		rest.Fail(w, r, m.log, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // signoutBody is what POST /me/signout may carry; the body itself is optional.

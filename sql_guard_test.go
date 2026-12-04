@@ -20,14 +20,15 @@ var pending = map[string]struct {
 	n   int
 	why string
 }{
-	"workflow/workflow.go:Routes":  {1, "view api.event_type — read by function once db-platform has list_event_type (1.2.31 has list_state_type only)"},
 	"lib/rest/rest.go:Rows":        {1, "deprecated: kept for the projects that have not moved to pgtx.Call"},
 	"lib/rest/rest.go:RowsOf":      {1, "deprecated, over Rows"},
 	"lib/rest/rest.go:RowsHandler": {1, "deprecated, over RowsOf"},
 	"lib/rest/rest.go:RowHandler":  {1, "deprecated: kept for the projects that have not moved to pgtx.Call"},
 
-	"internal/resttest/resttest.go:Start": {2, "mints and signs out a test session on the administrator's DSN — the test's own connection, never the service's; stays"},
-	"lib/pgtx/pgtxtest/pgtxtest.go:Login": {4, "mints a test session with a database-issued token on the administrator's DSN (a connection the caller passes) — the test's own, never the service's; stays"},
+	"internal/resttest/resttest.go:start":        {1, "mints a test session on the administrator's DSN (the direct road) — the test's own connection, never the service's; stays"},
+	"internal/resttest/resttest.go:begin":        {1, "signs the test session out on the DSN it was minted on — the test's own connection, never the service's; stays"},
+	"lib/pgtx/pgtxtest/pgtxtest.go:ServiceLogin": {3, "mints a test session of a service user and a database-issued token on a connection the caller passes (the role kernel) — the test's own, never the service's; stays"},
+	"lib/pgtx/pgtxtest/pgtxtest.go:Login":        {4, "mints a test session with a database-issued token on the administrator's DSN (a connection the caller passes) — the test's own, never the service's; stays"},
 }
 
 // Under the daemon role there is no text of SQL to send over schema api —

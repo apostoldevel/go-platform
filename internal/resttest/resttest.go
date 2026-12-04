@@ -9,6 +9,7 @@ package resttest
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -54,6 +55,67 @@ type Live struct {
 // module New builds over the runner.
 func Start(t *testing.T, agent string, mod func(d Doer) platform.Module) *Live {
 	t.Helper()
+	return start(t, agent, "", "", mod)
+}
+
+// StartAs is Start for another user of the database, signed in by password
+// under the same audience (the user is made by the test, see MakeUser).
+func StartAs(t *testing.T, agent, user, password string, mod func(d Doer) platform.Module) *Live {
+	t.Helper()
+	return start(t, agent, user, password, mod)
+}
+
+// errNotDaemon is a login that applies to the daemon road only.
+var errNotDaemon = errors.New("resttest: the daemon road only")
+
+// StartService is Start for a service session — the one a gateway's own
+// server-side callers hold — in the audience GO_TEST_SERVICE_AUDIENCE, opened on
+// GO_TEST_SERVICE_DSN (the role kernel, the only one that may call kernel.getsession).
+// Without either it skips: no password makes a service session, and the
+// administrator's role cannot open one.
+func StartService(t *testing.T, agent string, mod func(d Doer) platform.Module) *Live {
+	t.Helper()
+	dsn, aud := os.Getenv("GO_TEST_SERVICE_DSN"), os.Getenv("GO_TEST_SERVICE_AUDIENCE")
+	if dsn == "" || aud == "" {
+		t.Skip("GO_TEST_SERVICE_DSN / GO_TEST_SERVICE_AUDIENCE not set")
+	}
+	return begin(t, agent, mod, func(ctx context.Context, _ *pgx.Conn, d *pgtx.Runner) (string, string, error) {
+		if !d.Features.Daemon {
+			return "", "", errNotDaemon
+		}
+		conn, err := pgx.Connect(ctx, dsn)
+		if err != nil {
+			return "", "", err
+		}
+		defer conn.Close(ctx)
+		return pgtxtest.ServiceLogin(ctx, conn, aud, agent)
+	}, dsn)
+}
+
+func start(t *testing.T, agent, user, password string, mod func(d Doer) platform.Module) *Live {
+	t.Helper()
+	admin := os.Getenv("GO_TEST_ADMIN_DSN")
+	return begin(t, agent, mod, func(ctx context.Context, conn *pgx.Conn, runner *pgtx.Runner) (session, token string, err error) {
+		cfg, _ := pgx.ParseConfig(admin)
+		if user == "" {
+			user, password = cfg.User, cfg.Password
+		}
+		if runner.Features.Daemon {
+			aud := os.Getenv("GO_TEST_AUDIENCE")
+			if aud == "" {
+				t.Fatal("the daemon road needs GO_TEST_AUDIENCE: the client id the test token is issued for")
+			}
+			return pgtxtest.Login(ctx, conn, aud, user, password, agent)
+		}
+		err = conn.QueryRow(ctx, "SELECT session FROM api.login($1, $2, $3, '127.0.0.1')", user, password, agent).Scan(&session)
+		return session, "", err
+	}, admin)
+}
+
+// begin is the common part: the pool as the module's role, a session minted
+// by login on the connection of signDSN, the host around the module.
+func begin(t *testing.T, agent string, mod func(d Doer) platform.Module, login func(ctx context.Context, conn *pgx.Conn, r *pgtx.Runner) (string, string, error), signDSN string) *Live {
+	t.Helper()
 	dsn, admin := os.Getenv("GO_TEST_PG_DSN"), os.Getenv("GO_TEST_ADMIN_DSN")
 	if dsn == "" || admin == "" {
 		t.Skip("GO_TEST_PG_DSN / GO_TEST_ADMIN_DSN not set")
@@ -67,27 +129,20 @@ func Start(t *testing.T, agent string, mod func(d Doer) platform.Module) *Live {
 	if err := runner.Detect(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	cfg, _ := pgx.ParseConfig(admin)
-	conn, err := pgx.Connect(context.Background(), admin)
+	conn, err := pgx.Connect(context.Background(), signDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var session, token string
-	if runner.Features.Daemon {
-		aud := os.Getenv("GO_TEST_AUDIENCE")
-		if aud == "" {
-			t.Fatal("the daemon road needs GO_TEST_AUDIENCE: the client id the test token is issued for")
-		}
-		session, token, err = pgtxtest.Login(context.Background(), conn, aud, cfg.User, cfg.Password, agent)
-	} else {
-		err = conn.QueryRow(context.Background(), "SELECT session FROM api.login($1, $2, $3, '127.0.0.1')", cfg.User, cfg.Password, agent).Scan(&session)
-	}
+	session, token, err := login(context.Background(), conn, runner)
 	conn.Close(context.Background())
+	if err == errNotDaemon {
+		t.Skip("a service session is tested on the daemon road")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if c, err := pgx.Connect(context.Background(), admin); err == nil {
+		if c, err := pgx.Connect(context.Background(), signDSN); err == nil {
 			_, _ = c.Exec(context.Background(), "SELECT api.signout($1)", session)
 			c.Close(context.Background())
 		}
@@ -186,4 +241,20 @@ func SameJSON(a, b []byte) bool {
 	xa, _ := json.Marshal(x)
 	ya, _ := json.Marshal(y)
 	return string(xa) == string(ya)
+}
+
+// MakeUser creates an ordinary user with an e-mail address and a password
+// that need no change (api.add_user as the administrator l is) and removes it
+// at the end of the test: a fixture of the test, not "the first suitable
+// row". It returns the user's id, name and password.
+func (l *Live) MakeUser(t *testing.T, tag, email string) (id, username, password string) {
+	t.Helper()
+	username = "go-" + tag + "-" + time.Now().Format("150405.000000")
+	password = "Pw-" + username
+	var uid string
+	if err := json.Unmarshal(l.Row(t, "add_user", pgtx.Args{"username": username, "password": password, "name": "go " + tag, "email": email, "passwordchange": false}), &uid); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = l.Try("delete_user", pgtx.Args{"id": uid}) })
+	return uid, username, password
 }

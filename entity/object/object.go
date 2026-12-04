@@ -96,7 +96,7 @@ func (m *module) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+p+"/{id}/methods", m.methods)
 	mux.HandleFunc("POST "+p+"/{id}/actions/{action}", m.run("action", codeRe.MatchString, "execute_object_action", "code"))
 	mux.HandleFunc("POST "+p+"/{id}/methods/{method}", m.run("method", rest.IsUUID, "execute_method", "method"))
-	rest.Access{Resource: objects, ListFn: "api.object_access", DecodeFn: "api.decode_object_access", MaxMask: rest.MaskBits6, Set: chmodo}.Routes(mux, d, log)
+	rest.Access{Resource: objects, ListFn: "api.object_access", DecodeFn: "api.decode_object_access", DecodeMyFn: "api.decode_my_object_access", MaxMask: rest.MaskBits6, Set: chmodo}.Routes(mux, d, log)
 	mux.HandleFunc("GET "+p+"/{id}/files", m.files)
 	mux.HandleFunc("POST "+p+"/{id}/files", m.filesAdd)
 	mux.HandleFunc("DELETE "+p+"/{id}/files", m.filesClear)

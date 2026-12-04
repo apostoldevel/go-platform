@@ -59,7 +59,8 @@ func (b *AccessBody) Bound(max int, classOptions bool) error {
 //
 //	GET <prefix>/{id}/access                 who holds what — ListFn(id)
 //	PUT <prefix>/{id}/access {userid, mask}  one grant — Set (api.chmodc / chmodm / chmodo); mask 0 revokes
-//	GET <prefix>/{id}/access/decode[?userid=] the bits of one user, decoded — DecodeFn(id, user)
+//	GET <prefix>/{id}/access/decode[?userid=] the bits of one user, decoded — DecodeFn(id, user);
+//	                                          without userid and with DecodeMyFn set, the caller's own — DecodeMyFn(id)
 //
 // The row must be visible first (404 through Resource.GetFn), so a
 // foreign object answers as if it did not exist rather than with three
@@ -67,17 +68,23 @@ func (b *AccessBody) Bound(max int, classOptions bool) error {
 // cannot see. The id is a uuid (Resource.IntID is not read: the three
 // access tables key objects, classes and methods by uuid).
 type Access struct {
-	Resource     Resource
-	ListFn       string // "api.object_access"
-	DecodeFn     string // "api.decode_object_access"
-	MaxMask      int    // MaskBits6 or MaskBits10 — decided before the database
-	ClassOptions bool   // recursive and objectset are taken (a class), else refused
+	Resource Resource
+	ListFn   string // "api.object_access"
+	DecodeFn string // "api.decode_object_access"
+	// DecodeMyFn, when set, answers a request without userid: the caller's
+	// own bits by a function that takes no user (api.decode_my_object_access).
+	// DecodeFn then stays for a given userid — a function open to
+	// administrators only. Unset, the request without userid reaches DecodeFn
+	// with the parameter's DEFAULT, current_userid().
+	DecodeMyFn   string
+	MaxMask      int  // MaskBits6 or MaskBits10 — decided before the database
+	ClassOptions bool // recursive and objectset are taken (a class), else refused
 	Set          func(ctx context.Context, tx pgx.Tx, id string, b AccessBody) error
 }
 
 // Routes registers the three routes on the mux.
 func (a Access) Routes(mux *http.ServeMux, d Doer, log *slog.Logger) {
-	res, listFn, decodeFn, set := a.Resource, a.ListFn, a.DecodeFn, a.Set
+	res, listFn, decodeFn, decodeMyFn, set := a.Resource, a.ListFn, a.DecodeFn, a.DecodeMyFn, a.Set
 	mux.HandleFunc("GET "+res.Prefix+"/{id}/access", func(w http.ResponseWriter, r *http.Request) {
 		id, err := IDOf(r)
 		if err != nil {
@@ -152,6 +159,10 @@ func (a Access) Routes(mux *http.ServeMux, d Doer, log *slog.Logger) {
 		var row json.RawMessage
 		err = d.Do(r.Context(), platform.SessionOf(r), ReqOf(r, 200, nil), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := res.GetRow(ctx, tx, id); err != nil {
+				return err
+			}
+			if user == nil && decodeMyFn != "" {
+				row, err = pgtx.CallRow(ctx, tx, decodeMyFn, pgtx.Args{"id": id})
 				return err
 			}
 			// no userid: the key is left out, and the parameter's DEFAULT is current_userid()

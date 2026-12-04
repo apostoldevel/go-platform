@@ -231,3 +231,32 @@ func bySequence(t *testing.T, rows json.RawMessage) []byte {
 	}
 	return mustJSON(items)
 }
+
+// An ordinary user decodes its own rights on an object it may see, without
+// naming itself (api.decode_my_object_access); another user's — and its own
+// by name — are an administrator's: 403 for it.
+func TestIntegration_OwnAccessDecodeOfAnOrdinaryUser(t *testing.T) {
+	admin := live(t)
+	uid, user, pw := admin.MakeUser(t, "decode-own", "decode-own@example.test")
+	p := resttest.ListOf(t, admin.Call("GET", "/api/v2/objects?filter[statetypecode]=enabled&page[limit]=1", ""), "an enabled object")
+	id, _ := p.Items[0]["id"].(string)
+	t.Cleanup(func() { admin.Call("PUT", "/api/v2/objects/"+id+"/access", `{"userid":"`+uid+`","mask":0}`) })
+	if rec := admin.Call("PUT", "/api/v2/objects/"+id+"/access", `{"userid":"`+uid+`","mask":6}`); rec.Code != 200 { // select, update; no delete
+		t.Fatalf("grant: %d %s", rec.Code, rec.Body)
+	}
+	l := resttest.StartAs(t, "go-object-own-test", user, pw, func(r resttest.Doer) platform.Module { return New(Config{Doer: r}) })
+	rec := l.Call("GET", "/api/v2/objects/"+id+"/access/decode", "")
+	var bits struct{ S, U, D *bool }
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &bits) != nil || bits.S == nil || !*bits.S || bits.D == nil || *bits.D {
+		t.Fatalf("own bits: %d %s", rec.Code, rec.Body)
+	}
+	if !resttest.SameJSON(rec.Body.Bytes(), admin.Row(t, "decode_object_access", pgtx.Args{"id": id, "userid": uid})) {
+		t.Fatalf("own bits differ from the administrator's reading of them: %s", rec.Body)
+	}
+	for _, who := range []string{uid, "7f3a0000-0000-4000-8000-000000000001"} {
+		rec = l.Call("GET", "/api/v2/objects/"+id+"/access/decode?userid="+who, "")
+		if rec.Code != 403 {
+			t.Fatalf("userid=%s as an ordinary user: %d %s", who, rec.Code, rec.Body)
+		}
+	}
+}

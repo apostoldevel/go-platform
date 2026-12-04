@@ -1,8 +1,10 @@
 // Package verification is the GoAPI package of the SQL module verification
 // (db/sql/platform/verification): one-time codes for confirming an e-mail or
-// a phone, as /api/v2/verification/codes — v1 rest.verification. The four v1
-// paths email|phone × code|confirm are one POST each with the channel in the
-// body: {type: email|phone}.
+// a phone, as /api/v2/verification/codes — v1 rest.verification. A code is
+// issued by POST /codes {type: email|phone}; POST /codes/confirm {code}
+// confirms an e-mail address by the code of the letter for a service session
+// (v1's four email|phone × code|confirm paths, the confirm of a phone left
+// out: it takes a sign-in).
 package verification
 
 import (
@@ -49,14 +51,14 @@ func kindOf(t string) (string, bool) {
 	return "", false
 }
 
-// body is a code request or its confirmation: the channel and, for
-// confirmation or an explicit value, the code.
+// body is a code request or its confirmation: the channel (for a request) and
+// the code (an explicit value, or the one to confirm).
 type body struct {
 	Type string  `json:"type"`
 	Code *string `json:"code"`
 }
 
-func (m *module) read(r *http.Request, needCode bool) (body, []byte, error) {
+func (m *module) read(r *http.Request) (body, []byte, error) {
 	var b body
 	raw, err := rest.ReadBody(r, &b)
 	if err != nil {
@@ -65,7 +67,7 @@ func (m *module) read(r *http.Request, needCode bool) (body, []byte, error) {
 	if _, ok := kindOf(b.Type); !ok {
 		return b, raw, problem.New(400, "validation", "Bad request", "type must be email or phone")
 	}
-	if (b.Code != nil && *b.Code == "") || (needCode && b.Code == nil) {
+	if b.Code != nil && *b.Code == "" {
 		return b, raw, problem.New(400, "validation", "Bad request", "code is required")
 	}
 	return b, raw, nil
@@ -93,13 +95,13 @@ func (m *module) Routes(mux *http.ServeMux) {
 // create is POST /verification/codes {type, code?}: a new code for the
 // caller — generated when not given — as 201 with the row.
 func (m *module) create(w http.ResponseWriter, r *http.Request) {
-	b, raw, err := m.read(r, false)
+	b, raw, err := m.read(r)
 	if err != nil {
 		rest.Fail(w, r, m.log, err)
 		return
 	}
 	kind, _ := kindOf(b.Type)
-	rest.Once(w, r, m.cfg.Doer, m.idem, raw, m.log, rest.ReqOf(r, 201, raw), func(ctx context.Context, tx pgx.Tx) (*rest.Answer, error) {
+	rest.Once(w, r, m.cfg.Doer, m.idem, raw, m.log, rest.ReqOf(r, 201, rest.Redact(raw, "code")), func(ctx context.Context, tx pgx.Tx) (*rest.Answer, error) {
 		row, err := pgtx.CallRow(ctx, tx, "new_verification_code", pgtx.Args{"type": kind, "code": b.Code})
 		if err != nil {
 			return nil, err
@@ -115,23 +117,33 @@ func (m *module) create(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// confirm is POST /verification/codes/confirm {type, code}: the code is
-// spent — 200 {confirmed: true}; a wrong or used code is 400 with the
-// database's reason, as in v1's {result: false, message}.
-// On the daemon road (db-platform 1.2.31) the database refuses the call —
-// ERR-403-012: confirm_verification_code substitutes the session's user and
-// is kept out of daemon.call's allow list until it is rewritten without.
+// confirm is POST /verification/codes/confirm {code}: the e-mail code of a
+// letter is spent for a service session, by api.confirm_email_code — 200
+// {confirmed: true}; a wrong or used code is 400 with the database's reason,
+// as in v1's {result: false, message}. Only the e-mail channel: a phone code
+// is confirmed under the person's own session — {type: "phone"} is 400, and a
+// session of a person or of a public client is refused by the database (the
+// route guard). "type" is accepted for
+// the callers of the earlier form and must say "email". The body is kept out
+// of the journal with the code hidden.
 func (m *module) confirm(w http.ResponseWriter, r *http.Request) {
-	b, raw, err := m.read(r, true)
+	var b body
+	raw, err := rest.ReadBody(r, &b)
+	switch {
+	case err != nil:
+	case b.Type != "" && b.Type != "email":
+		err = problem.New(400, "validation", "Bad request", "only an e-mail code is confirmed here")
+	case b.Code == nil || *b.Code == "":
+		err = problem.New(400, "validation", "Bad request", "code is required")
+	case !rest.IsUUID(*b.Code):
+		err = problem.New(400, "validation", "Bad request", "code must be the UUID from the letter")
+	}
 	if err != nil {
 		rest.Fail(w, r, m.log, err)
 		return
 	}
-	kind, _ := kindOf(b.Type)
-	var ok bool
-	var message *string
-	err = m.cfg.Doer.Do(r.Context(), platform.SessionOf(r), rest.ReqOf(r, 200, raw), func(ctx context.Context, tx pgx.Tx) error {
-		row, err := pgtx.CallRow(ctx, tx, "confirm_verification_code", pgtx.Args{"type": kind, "code": *b.Code})
+	err = m.cfg.Doer.Do(r.Context(), platform.SessionOf(r), rest.ReqOf(r, 200, rest.Redact(raw, "code")), func(ctx context.Context, tx pgx.Tx) error {
+		row, err := pgtx.CallRow(ctx, tx, "confirm_email_code", pgtx.Args{"code": *b.Code})
 		if err != nil {
 			return err
 		}
@@ -142,11 +154,10 @@ func (m *module) confirm(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal(row, &res); err != nil {
 			return err
 		}
-		ok, message = res.Result, res.Message
-		if !ok {
+		if !res.Result {
 			detail := "the code is not valid"
-			if message != nil && *message != "" {
-				detail = *message
+			if res.Message != nil && *res.Message != "" {
+				detail = *res.Message
 			}
 			return problem.New(400, "verification", "Bad request", detail)
 		}

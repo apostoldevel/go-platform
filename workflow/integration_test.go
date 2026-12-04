@@ -113,3 +113,26 @@ func TestIntegration_TypeLifecycle(t *testing.T) {
 		t.Fatalf("after delete: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// The event types are read through api.list_event_type / count_event_type —
+// the same rows in a page with the total — by an administrator; an ordinary
+// user is refused by the route.
+func TestIntegration_EventTypesAreAnAdministratorsList(t *testing.T) {
+	admin := live(t)
+	p := resttest.ListOf(t, admin.Call("GET", "/api/v2/event-types", ""), "event types")
+	var want []map[string]any
+	if err := json.Unmarshal(admin.Rows(t, "list_event_type", pgtx.Args{"limit": 1000}), &want); err != nil || int(p.Total) != len(want) || len(p.Items) != len(want) {
+		t.Fatalf("list parity: total %d, items %d, function %d (%v)", p.Total, len(p.Items), len(want), err)
+	}
+	id, _ := p.Items[0]["id"].(string)
+	if rec := admin.Call("GET", "/api/v2/event-types/"+id, ""); rec.Code != 200 {
+		t.Fatalf("get: %d %s", rec.Code, rec.Body)
+	}
+	_, user, pw := admin.MakeUser(t, "event-types", "event-types@example.test")
+	l := resttest.StartAs(t, "go-workflow-own-test", user, pw, func(r resttest.Doer) platform.Module { return New(Config{Doer: r}) })
+	for _, path := range []string{"/api/v2/event-types", "/api/v2/event-types/" + id} {
+		if rec := l.Call("GET", path, ""); rec.Code != 403 {
+			t.Fatalf("%s as an ordinary user: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+}
