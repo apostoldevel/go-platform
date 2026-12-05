@@ -73,6 +73,13 @@ type Area struct {
 	ValidToDate      *string `json:"validtodate" format:"date-time" doc:"The area is valid until this time."`
 }
 
+// MemberArea is a row of the view api.area as api.my_member_area() gives it:
+// the columns of Area and the sort list of the tree.
+type MemberArea struct {
+	Area
+	SortList []int64 `json:"sortlist" doc:"Position in the tree; the rows are not sorted: sort by it to get the order of the tree."`
+}
+
 // Interface is a row of the view api.interface as api.current_interface() gives it.
 type Interface struct {
 	ID          string  `json:"id" format:"uuid" doc:"Identifier of the interface."`
@@ -157,7 +164,7 @@ func (m *module) docs() []openapi.Doc {
 		Description: "Body of PATCH /me. At least one key is required, with a value other than null (oper_date alone may be null); a key the schema does not name is refused with 400."}
 	signoutIn := openapi.Schema{Name: "MeSignout", Value: SignoutInput{}, Mode: openapi.Create,
 		Description: "Optional body of POST /me/signout."}
-	area := openapi.Schema{Name: "MeArea", Value: Area{}, Mode: openapi.Row,
+	area := openapi.Schema{Name: "MeArea", Value: MemberArea{}, Mode: openapi.Row,
 		Description: "An area the caller may enter: a row of the view api.area."}
 	iface := openapi.Schema{Name: "MeInterface", Value: Interface{}, Mode: openapi.Row,
 		Description: "An interface the caller may use: a row of the view api.interface."}
@@ -168,7 +175,7 @@ func (m *module) docs() []openapi.Doc {
 	return []openapi.Doc{
 		{Method: "GET", Path: areasPath, ID: "me_areas", Tag: "me",
 			Summary:     "The areas the caller may enter",
-			Description: "The caller's own areas (api.my_member_area): those of the caller's membership, of the groups the caller belongs to, and their child areas. The list is the caller's own; another user's is an administrator's and is not on this road. Not paged.",
+			Description: "The caller's own areas (api.my_member_area): those of the caller's membership, of the groups the caller belongs to, and their child areas. The list is the caller's own; another user's is an administrator's and is not on this road. Not paged and not sorted: sortlist gives the order of the tree.",
 			OK:          openapi.OK200("The areas.", openapi.Array(area))},
 		{Method: "GET", Path: interfacesPath, ID: "me_interfaces", Tag: "me",
 			Summary:     "The interfaces the caller may use",
