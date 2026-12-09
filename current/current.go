@@ -93,6 +93,7 @@ type body struct {
 	GivenName      *string         `json:"given_name"`
 	PatronymicName *string         `json:"patronymic_name"`
 	Picture        *string         `json:"picture"`
+	Scope          *string         `json:"scope"` // session | profile | both: where locale, area and interface are written
 }
 
 // profile is the arguments of api.set_my_profile for the keys the body gives;
@@ -239,7 +240,8 @@ func (m *module) get(w http.ResponseWriter, r *http.Request) {
 }
 
 // patch is PATCH /me: the body is decided first (nothing to set is 400),
-// then every present field — the session's, then the profile's — is set in the
+// then, with scope, locale/area/interface go in one api.set_my_settings call
+// (session, profile or both), otherwise by api.set_session_<x>; every present field — the session's, then the profile's — is set in the
 // one transaction and the whole object is read back: the answer is what GET
 // would say next.
 func (m *module) patch(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +259,30 @@ func (m *module) patch(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(raw, &keys)
 	_, hasOperDate := keys["oper_date"]
 	var operDate *time.Time
-	// the three api.set_session_<x> of the body, in the order they run
+	_, hasScope := keys["scope"]
+	if hasScope && b.Scope == nil {
+		rest.Fail(w, r, m.log, problem.New(400, "validation", "Bad request", "scope must be session, profile or both"))
+		return
+	}
+	scoped := b.Scope != nil
+	if scoped {
+		switch *b.Scope {
+		case "session", "profile", "both":
+		default:
+			rest.Fail(w, r, m.log, problem.New(400, "validation", "Bad request", "scope must be session, profile or both"))
+			return
+		}
+		if b.Area == nil && b.Interface == nil && b.Locale == nil {
+			rest.Fail(w, r, m.log, problem.New(400, "validation", "Bad request", "scope needs one of area, interface, locale"))
+			return
+		}
+		if hasOperDate && *b.Scope == "profile" {
+			rest.Fail(w, r, m.log, problem.New(400, "validation", "Bad request", "oper_date belongs to the session: scope profile does not take it"))
+			return
+		}
+	}
+	// the three keys of the body, in the order they run: api.set_session_<x> each,
+	// or one api.set_my_settings when scope is given (it checks all before any write)
 	fields := []struct {
 		name string
 		v    *string
@@ -268,7 +293,8 @@ func (m *module) patch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// api.set_session_interface takes a uuid only: a code would be 42883
-		if f.name == "interface" && f.v != nil && !rest.IsUUID(*f.v) {
+		// (api.set_my_settings, used when scope is given, takes a code too)
+		if f.name == "interface" && f.v != nil && !scoped && !rest.IsUUID(*f.v) {
 			rest.Fail(w, r, m.log, problem.New(400, "validation", "Bad request", "interface must be a UUID"))
 			return
 		}
@@ -288,8 +314,20 @@ func (m *module) patch(w http.ResponseWriter, r *http.Request) {
 	}
 	var row json.RawMessage
 	err = m.cfg.Doer.Do(r.Context(), platform.SessionOf(r), rest.ReqOf(r, 200, raw), func(ctx context.Context, tx pgx.Tx) error {
+		if scoped {
+			// one call writes locale, area and interface where scope says, checking all before any write
+			args := pgtx.Args{"scope": *b.Scope}
+			for _, f := range fields {
+				if f.v != nil {
+					args[f.name] = *f.v
+				}
+			}
+			if _, err := pgtx.Call(ctx, tx, "set_my_settings", args); err != nil {
+				return err
+			}
+		}
 		for _, f := range fields {
-			if f.v == nil {
+			if f.v == nil || scoped {
 				continue
 			}
 			fn, args := sessionCall(f.name, *f.v)

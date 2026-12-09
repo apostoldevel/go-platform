@@ -47,6 +47,12 @@ func TestPatch_DecidesBeforeTheDatabase(t *testing.T) {
 		"interface code": `{"interface":"default"}`,
 		"null names":     `{"given_name":null,"picture":null}`,
 		"name not text":  `{"given_name":1}`,
+		"null scope":     `{"locale":"en","scope":null}`,
+		"scope+oper":     `{"oper_date":"2026-01-02T03:04:05Z","scope":"session"}`,
+		"bad scope":      `{"locale":"en","scope":"all"}`,
+		"scope alone":    `{"scope":"profile"}`,
+		"scope+names":    `{"given_name":"x","scope":"both"}`,
+		"oper_date+prof": `{"oper_date":"2026-01-02T03:04:05Z","locale":"en","scope":"profile"}`,
 		"foreign user":   `{"userid":"7f3a0000-0000-4000-8000-000000000001","given_name":"x"}`,
 	} {
 		rec := httptest.NewRecorder()
@@ -290,5 +296,37 @@ func TestChangePassword_HidesKeysInAnyCase(t *testing.T) {
 	}
 	if strings.Contains(string(d.req.Payload), "s3cret") {
 		t.Fatalf("journal body: %s", d.req.Payload)
+	}
+}
+
+// With scope the three keys are one api.set_my_settings call, scope and the keys given only;
+// without it the calls are the old api.set_session_<x>.
+func TestPatch_Scope(t *testing.T) {
+	const call = "SELECT to_json(t) FROM api.set_my_settings("
+	for _, c := range []struct {
+		body, sql string
+		args      []any
+	}{
+		{`{"locale":"en","scope":"profile"}`, call + "plocale => $1, pscope => $2) t", []any{"en", "profile"}},
+		{`{"area":"a","interface":"default","locale":"ru","scope":"both"}`,
+			call + "parea => $1, pinterface => $2, plocale => $3, pscope => $4) t", []any{"a", "default", "ru", "both"}},
+	} {
+		sql, args := writes(t, c.body)
+		if !reflect.DeepEqual(sql, []string{c.sql}) || !reflect.DeepEqual(args, [][]any{c.args}) {
+			t.Errorf("%s: %v %#v", c.body, sql, args)
+		}
+	}
+	sql, _ := writes(t, `{"locale":"en","scope":"session","oper_date":null,"given_name":"A"}`)
+	if len(sql) != 3 || !strings.Contains(sql[0], "api.set_my_settings(") || !strings.Contains(sql[1], "set_session_oper_date") || !strings.Contains(sql[2], "set_my_profile") {
+		t.Fatalf("%v", sql)
+	}
+	if sql, _ := writes(t, `{"interface":"default","scope":"profile"}`); len(sql) != 1 || !strings.Contains(sql[0], "api.set_my_settings(") {
+		t.Fatalf("interface by code is allowed with scope: %v", sql)
+	}
+	if sql, _ := writes(t, `{"locale":"en","oper_date":"2026-01-02T03:04:05Z","scope":"both"}`); len(sql) != 2 {
+		t.Fatalf("oper_date with both: %v", sql)
+	}
+	if sql, _ := writes(t, `{"locale":"en"}`); len(sql) != 1 || !strings.Contains(sql[0], "api.set_session_locale(") {
+		t.Fatalf("no scope, as before: %v", sql)
 	}
 }
