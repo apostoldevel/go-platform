@@ -28,8 +28,8 @@ type Row struct {
 	Category        string          `json:"category" doc:"Category tag."`
 	Status          int32           `json:"status" doc:"Delivery status: 0 created, 1 delivered, 2 read, 3 accepted, 4 refused."`
 	StatusCode      string          `json:"statuscode" doc:"The status as a code: created, delivered, read, accepted, refused."`
-	Created         string          `json:"created" doc:"Time the notice was created: the database's local time, without an offset."`
-	Updated         string          `json:"updated" doc:"Time of the last edit of the notice; marking it read does not move it. The database's local time, without an offset."`
+	Created         string          `json:"created" format:"date-time" doc:"Time the notice was created, as an ISO 8601 timestamp with a UTC offset."`
+	Updated         string          `json:"updated" format:"date-time" doc:"Time of the last edit of the notice, as an ISO 8601 timestamp with a UTC offset. Marking the notice read leaves this time unchanged."`
 	Data            json.RawMessage `json:"data" doc:"Free JSON attached to the notice, or null."`
 }
 
