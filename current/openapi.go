@@ -184,7 +184,7 @@ func (m *module) docs() []openapi.Doc {
 			OK:          openapi.OK200("The interfaces.", openapi.Array(iface))},
 		{Method: "GET", Path: classesPath, ID: "me_classes", Tag: "me",
 			Summary:     "The class tree",
-			Description: "The tree of classes from a parent (api.class), each with the caller's rights on it. The catalogue of classes is visible to any session, as v1 /class; changing a class is an administrator's, at /classes. Without parent, the tree from its roots. Not paged.",
+			Description: "The tree of classes from a parent (api.class), each with the caller's rights on it. The catalogue of classes is visible to every signed-in user, not to service sessions; changing a class is an administrator's, at /classes. Without parent, the tree from its roots. Not paged.",
 			Params:      []openapi.Param{openapi.QID("parent", false, "The class to start from; the roots when absent. A UUID, anything else is refused with 400.")},
 			OK:          openapi.OK200("The classes, parents before children.", openapi.Array(class)),
 			Bad:         "The parent is not a UUID."},

@@ -68,6 +68,11 @@ import (
 // parameters' names), the body decoded into it, and the columns q= is
 // matched against.
 type Entity struct {
+	// AdminWrites: ordinary signed-in users read the entity, and its writes
+	// (create, update, action) are refused to them by the platform's default
+	// guard or by the database; the description marks the writes
+	// x-administrative.
+	AdminWrites  bool
 	Name         string        // "invoice" — the SQL entity's name, the module's Name()
 	Prefix       string        // "/api/v2/invoices"
 	Resource     rest.Resource // api.get_/list_/count_<x>

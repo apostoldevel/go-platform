@@ -66,6 +66,13 @@ type Operation struct {
 	Params      []Param
 	Body        *Body
 	Responses   []Response
+	// Administrative marks an operation an ordinary signed-in user is refused,
+	// by the platform's default route guards or by the database: it is for
+	// administrators or, where its description says so, for service sessions.
+	// The document says x-administrative: true, so a project may filter such
+	// operations out of what it offers. The mark changes nothing about who may
+	// call the route.
+	Administrative bool
 }
 
 // Pattern is the operation as http.ServeMux spells it.
@@ -276,6 +283,9 @@ func (b *builder) operation(o Operation) (map[string]any, error) {
 	if o.Tag != "" {
 		out["tags"] = []any{o.Tag}
 	}
+	if o.Administrative {
+		out["x-administrative"] = true
+	}
 	declared := map[string]bool{}
 	var params []any
 	for _, p := range o.Params {
@@ -291,6 +301,10 @@ func (b *builder) operation(o Operation) (map[string]any, error) {
 		}
 		if p.Deep {
 			pm["style"], pm["explode"] = "deepObject", true
+			// Without an example a documentation viewer prefills the box
+			// from the schema and "Try it out" sends a condition no row
+			// has; an empty one sends nothing.
+			pm["example"] = map[string]any{}
 		}
 		if p.In == "path" {
 			declared[p.Name] = true

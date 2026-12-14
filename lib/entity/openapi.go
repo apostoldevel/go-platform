@@ -55,6 +55,7 @@ func (m *Module) Operations() []openapi.Operation {
 	ops := make([]openapi.Operation, len(routes))
 	for i, r := range routes {
 		ops[i] = r.op
+		ops[i].Administrative = m.AdminWrites && r.op.Method != http.MethodGet
 	}
 	return ops
 }

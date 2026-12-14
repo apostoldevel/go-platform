@@ -56,6 +56,7 @@ func New(cfg Config) platform.Module {
 	return module{entity.New(entity.Entity{
 		Name:         "reference",
 		Prefix:       Prefix,
+		AdminWrites:  true,
 		Resource:     rest.Resource{Prefix: Prefix, GetFn: "api.get_reference", ListFn: "api.list_reference", CountFn: "api.count_reference"},
 		SetFn:        "api.set_reference",
 		CreateFn:     "api.add_reference", // api.set_reference(NULL, …) is an upsert by code, not a create

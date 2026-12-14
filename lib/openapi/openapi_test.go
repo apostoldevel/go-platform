@@ -231,3 +231,43 @@ func TestGaps(t *testing.T) {
 		t.Fatalf("a PUT must not stand in for a POST: %v", m)
 	}
 }
+
+// An operation of the administrators is marked so a project can filter it out;
+// the mark survives the Doc form and no other operation carries it.
+func TestBuildMarksAdministrative(t *testing.T) {
+	ok := []Response{{Status: "200", Description: "OK."}}
+	doc, err := Build(Info{Title: "t", Version: "1"}, Docs(
+		Doc{Method: "GET", Path: "/a", ID: "a_list", OK: ok},
+		Doc{Method: "POST", Path: "/a", ID: "a_create", OK: ok, Administrative: true},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := doc["paths"].(map[string]any)["/a"].(map[string]any)
+	if v, _ := item["post"].(map[string]any)["x-administrative"].(bool); !v {
+		t.Error("POST /a is not marked x-administrative")
+	}
+	if _, set := item["get"].(map[string]any)["x-administrative"]; set {
+		t.Error("GET /a carries x-administrative")
+	}
+}
+
+// A deepObject parameter carries an empty example, so a viewer sends no
+// made-up condition; other parameters carry none.
+func TestBuildDeepParamHasEmptyExample(t *testing.T) {
+	doc, err := Build(Info{Title: "t", Version: "1"}, []Operation{{
+		Method: "GET", Path: "/a", ID: "a_list",
+		Params:    []Param{{Name: "filter", In: "query", Deep: true, Schema: String}, {Name: "q", In: "query", Schema: String}},
+		Responses: []Response{{Status: "200", Description: "OK."}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps := doc["paths"].(map[string]any)["/a"].(map[string]any)["get"].(map[string]any)["parameters"].([]any)
+	if ex, ok := ps[0].(map[string]any)["example"].(map[string]any); !ok || len(ex) != 0 {
+		t.Errorf("filter example = %v", ps[0].(map[string]any)["example"])
+	}
+	if _, set := ps[1].(map[string]any)["example"]; set {
+		t.Error("q carries an example")
+	}
+}

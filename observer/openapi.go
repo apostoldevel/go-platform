@@ -41,7 +41,7 @@ func (m *module) docs() []openapi.Doc {
 	return []openapi.Doc{
 		{Method: "GET", Path: publishers, ID: "observer_publishers_list", Tag: "observer",
 			Summary:     "List publishers",
-			Description: "Every publisher, by code (api.list_publisher), not paged.",
+			Description: "Every publisher, by code, not paged. A deployment may leave this list closed, and then every session gets 403.",
 			OK:          openapi.OK200("The publishers.", openapi.Array(pub))},
 		{Method: "GET", Path: publishers + "/{code}", ID: "observer_publishers_get", Tag: "observer",
 			Summary:     "Get a publisher",

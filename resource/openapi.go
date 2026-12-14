@@ -65,7 +65,7 @@ func (m *module) docs() []openapi.Doc {
 		Description: "Body of PATCH " + p + "/{id}. An absent key and an explicit null both mean \"do not change\"; a key the schema does not name is refused with 400."}
 	etag := openapi.Header{Name: "ETag", Description: "Weak ETag of the row: a digest of it.", Schema: openapi.String}
 	id := openapi.PathID("id", "Identifier of the resource.")
-	admin := " Reading is open to any session; writing is the administrators' alone."
+	admin := " Reading is open to every signed-in user, not to service sessions; writing is the administrators' alone."
 	return []openapi.Doc{
 		{Method: "GET", Path: p, ID: "resources_list", Tag: "resources",
 			Summary:     "List resources",
@@ -82,7 +82,7 @@ func (m *module) docs() []openapi.Doc {
 			Bad:      "The id is not a UUID.",
 			NotFound: "There is no such resource, or it has no content in the session's locale.",
 			Extra:    []openapi.Response{{Status: "304", Description: "The resource has not changed since If-None-Match. No body.", Headers: []openapi.Header{etag}}}},
-		{Method: "POST", Path: p, ID: "resources_create", Tag: "resources",
+		{Method: "POST", Path: p, ID: "resources_create", Tag: "resources", Administrative: true,
 			Summary:     "Create a resource",
 			Description: "api.set_resource with no id. The texts are written for locale_code, or for the session's locale when it is absent." + admin + " One request is one transaction; the answer is the new resource.",
 			Params: []openapi.Param{{Name: "Idempotency-Key", In: "header", Schema: openapi.String,
@@ -92,7 +92,7 @@ func (m *module) docs() []openapi.Doc {
 				{Name: "Location", Description: "Path of the new resource.", Schema: openapi.String}, etag}}},
 			Bad:   "No body, an unknown key, a value of the wrong type, a missing or empty name, or a value the database refuses (a locale code it does not know).",
 			Extra: []openapi.Response{{Status: "409", Problem: true, Description: "Idempotency-Key reused with a different body, or the database reports a conflict."}}},
-		{Method: "PATCH", Path: p + "/{id}", ID: "resources_update", Tag: "resources",
+		{Method: "PATCH", Path: p + "/{id}", ID: "resources_update", Tag: "resources", Administrative: true,
 			Summary:     "Change a resource",
 			Description: "api.set_resource with the id: the given keys change. If-Match is required: the ETag of the revision the client read." + admin,
 			Params: []openapi.Param{id, {Name: "If-Match", In: "header", Required: true, Schema: openapi.String,
@@ -104,7 +104,7 @@ func (m *module) docs() []openapi.Doc {
 			Extra: []openapi.Response{
 				{Status: "412", Problem: true, Description: "The row changed since it was read: If-Match is no longer its ETag."},
 				{Status: "428", Problem: true, Description: "No If-Match header."}}},
-		{Method: "DELETE", Path: p + "/{id}", ID: "resources_delete", Tag: "resources",
+		{Method: "DELETE", Path: p + "/{id}", ID: "resources_delete", Tag: "resources", Administrative: true,
 			Summary:     "Delete a resource",
 			Description: "api.delete_resource, on a resource the caller can read." + admin,
 			Params:      []openapi.Param{id},

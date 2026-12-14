@@ -20,6 +20,9 @@ func TestOperations_GuardNote(t *testing.T) {
 		if noted != (o.Method != "GET") {
 			t.Errorf("%s: note %v", o.Pattern(), noted)
 		}
+		if o.Administrative != (o.Method != "GET") {
+			t.Errorf("%s: administrative %v", o.Pattern(), o.Administrative)
+		}
 	}
 }
 

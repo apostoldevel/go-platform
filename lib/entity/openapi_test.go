@@ -259,3 +259,19 @@ func TestOperations_UnauthorizedIsProblemWithChallenge(t *testing.T) {
 		t.Fatalf("%d %v", rec.Code, rec.Header())
 	}
 }
+
+// Where only administrators write, the writes of the form are marked and the
+// reads are not; an entity any session writes carries no mark.
+func TestOperationsMarkAdminWrites(t *testing.T) {
+	for _, admin := range []bool{false, true} {
+		m := thing(t, struct {
+			ID string `json:"id"`
+		}{})
+		m.AdminWrites = admin
+		for _, o := range m.Operations() {
+			if want := admin && o.Method != "GET"; o.Administrative != want {
+				t.Errorf("AdminWrites=%t: %s Administrative=%t", admin, o.Pattern(), o.Administrative)
+			}
+		}
+	}
+}

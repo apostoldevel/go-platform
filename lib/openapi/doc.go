@@ -27,6 +27,9 @@ type Doc struct {
 	NotFound string
 	// Extra are the other answers of the route (409, 412, 413 …).
 	Extra []Response
+	// Administrative is Operation.Administrative: refused to ordinary
+	// signed-in users by the default guards or by the database.
+	Administrative bool
 }
 
 // Operation is the description in the form Build takes.
@@ -47,6 +50,7 @@ func (d Doc) Operation() Operation {
 		Method: d.Method, Path: d.Path, ID: d.ID, Tag: d.Tag,
 		Summary: d.Summary, Description: d.Description,
 		Params: d.Params, Body: d.Body, Responses: rs,
+		Administrative: d.Administrative,
 	}
 }
 
