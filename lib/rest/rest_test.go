@@ -462,3 +462,29 @@ func TestRedact(t *testing.T) {
 		}
 	}
 }
+
+// sized is a body of n bytes: an object and the padding a decoder ignores, so
+// that a body cut at the limit would still decode.
+func sized(n int) string {
+	const obj = `{"name":"a"}`
+	return obj + strings.Repeat(" ", n-len(obj))
+}
+
+func TestReadBody_OverTheLimitIs413(t *testing.T) {
+	var into struct {
+		Name string `json:"name"`
+	}
+	raw, err := rest.ReadBody(httptest.NewRequest("POST", "/", strings.NewReader(sized(rest.MaxBody))), &into)
+	if err != nil || len(raw) != rest.MaxBody {
+		t.Fatalf("at the limit: %d %v", len(raw), err)
+	}
+	body := strings.NewReader(sized(rest.MaxBody + 4096))
+	_, err = rest.ReadBody(httptest.NewRequest("POST", "/", body), &into)
+	var p *problem.Problem
+	if !errors.As(err, &p) || p.Status != 413 || p.Detail != "body over 1 MiB" {
+		t.Fatalf("over the limit: %v", err)
+	}
+	if body.Len() != 0 {
+		t.Fatalf("%d bytes of the refused body left unread", body.Len())
+	}
+}

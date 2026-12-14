@@ -189,6 +189,9 @@ func (t *idemTx) complete(a map[string]any) error {
 		return errors.New("status must be an HTTP status")
 	}
 	r.status = st
+	if s, ok := a["body"].(string); ok && len(s) > 1<<20 {
+		return errors.New("the answer is too large to keep")
+	}
 	if h, ok := a["header"].(json.RawMessage); ok {
 		r.header = h
 	}

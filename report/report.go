@@ -103,10 +103,32 @@ func arg(o object) (any, error) {
 	return json.RawMessage(b), err
 }
 
-// readBody is rest.ReadBody that also refuses the literal null: a body is
+// MaxBuildBody is the largest body of build: a filled form may carry the text
+// of a file the report reads, tens of thousands of lines.
+const MaxBuildBody = 8 << 20
+
+// maxKeptAnswer is the largest answer api.idempotency_complete keeps.
+const maxKeptAnswer = 1 << 20
+
+// compact is the run as build answers it: a run too large to be kept for a
+// replay goes without its form — the caller has just sent it, and the run at
+// Location carries it.
+func compact(row json.RawMessage) (json.RawMessage, error) {
+	if len(row) <= maxKeptAnswer {
+		return row, nil
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(row, &m); err != nil {
+		return nil, err
+	}
+	m["form"] = json.RawMessage("null")
+	return json.Marshal(m)
+}
+
+// readBody is rest.ReadBodyLimit that also refuses the literal null: a body is
 // absent or a JSON object.
-func readBody(r *http.Request, into any) ([]byte, error) {
-	raw, err := rest.ReadBody(r, into)
+func readBody(r *http.Request, into any, limit int64) ([]byte, error) {
+	raw, err := rest.ReadBodyLimit(r, into, limit)
 	if err == nil && string(bytes.TrimSpace(raw)) == "null" {
 		err = problem.New(400, "validation", "Bad request", "the body is a JSON object")
 	}
@@ -134,7 +156,7 @@ func (m *module) buildForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b FormBody
-	raw, err := readBody(r, &b)
+	raw, err := readBody(r, &b, rest.MaxBody)
 	if err != nil {
 		rest.Fail(w, r, m.log, err)
 		return
@@ -160,7 +182,8 @@ func (m *module) buildForm(w http.ResponseWriter, r *http.Request) {
 // build is POST /reports/{id}/actions/build {form}: a new run of the report —
 // api.build_report(report, form). The run is created in its first state and
 // built by the report server afterwards; the answer is 201 with the run and
-// its Location, which the caller polls until the run is done. It writes, so
+// its Location, which the caller polls until the run is done. A run over
+// 1 MiB is answered with a null form (compact). It writes, so
 // an Idempotency-Key replays the first answer instead of a second run.
 func (m *module) build(w http.ResponseWriter, r *http.Request) {
 	id, err := rest.IDOf(r)
@@ -169,7 +192,7 @@ func (m *module) build(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b BuildBody
-	raw, err := readBody(r, &b)
+	raw, err := readBody(r, &b, MaxBuildBody)
 	if err != nil {
 		rest.Fail(w, r, m.log, err)
 		return
@@ -184,7 +207,11 @@ func (m *module) build(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		ans := rest.JSONAnswer(201, row)
+		body, err := compact(row)
+		if err != nil {
+			return nil, err
+		}
+		ans := rest.JSONAnswer(201, body)
 		if loc := rest.LocationOf(ready, row); loc != "" {
 			ans.Header.Set("Location", loc)
 		}

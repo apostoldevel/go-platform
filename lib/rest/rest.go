@@ -136,12 +136,30 @@ func ETagOf(row json.RawMessage) string {
 
 func hashOf(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
-// ReadBody decodes a JSON object body, refusing unknown keys; an empty body
-// is not an error — the handler decides whether it needs one.
+// MaxBody is the largest body ReadBody takes.
+const MaxBody = 1 << 20
+
+// maxDrain bounds what is read and dropped of a body that is refused as too
+// large: a proxy that is still sending gets the answer, not a closed socket.
+const maxDrain = 16 << 20
+
+// ReadBody decodes a JSON object body of at most MaxBody bytes, refusing
+// unknown keys; an empty body is not an error — the handler decides whether
+// it needs one. A larger body is 413.
 func ReadBody(r *http.Request, into any) ([]byte, error) {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	return ReadBodyLimit(r, into, MaxBody)
+}
+
+// ReadBodyLimit is ReadBody with a limit of the route's own, in bytes; the
+// limit is a whole number of MiB.
+func ReadBodyLimit(r *http.Request, into any, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
 		return nil, problem.New(400, "validation", "Bad request", "cannot read body")
+	}
+	if int64(len(raw)) > limit {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxDrain))
+		return nil, problem.New(413, "validation", "Payload too large", "body over "+strconv.FormatInt(limit>>20, 10)+" MiB")
 	}
 	if len(raw) == 0 {
 		return raw, nil
