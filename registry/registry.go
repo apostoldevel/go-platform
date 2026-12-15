@@ -287,7 +287,7 @@ func (m *module) write(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var id string
-	err = m.cfg.Doer.Do(r.Context(), platform.SessionOf(r), rest.ReqOf(r, 200, raw), func(ctx context.Context, tx pgx.Tx) error {
+	err = m.cfg.Doer.Do(r.Context(), platform.SessionOf(r), rest.ReqOf(r, 200, rest.Redact(raw, "value")), func(ctx context.Context, tx pgx.Tx) error {
 		return pgtx.CallScalar(ctx, tx, "registry_write", pgtx.Args{"id": b.ID, "key": b.Key, "subkey": b.SubKey, "valuename": b.Name, "type": vt.code, "data": pgtx.Typed{V: value, Type: vt.sql}}, &id)
 	})
 	if err != nil {

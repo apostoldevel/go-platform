@@ -60,22 +60,7 @@ func (b *userBody) Args(id any) pgtx.Args {
 
 // redact keeps passwords out of api.log_request, as AddApiLog does for v1.
 func redact(raw []byte) []byte {
-	var m map[string]json.RawMessage
-	if json.Unmarshal(raw, &m) != nil {
-		return raw
-	}
-	changed := false
-	for _, k := range []string{"password", "old", "new"} {
-		if _, ok := m[k]; ok {
-			m[k] = json.RawMessage(`"***"`)
-			changed = true
-		}
-	}
-	if !changed {
-		return raw
-	}
-	out, _ := json.Marshal(m)
-	return out
+	return rest.Redact(raw, "password", "old", "new")
 }
 
 // patch runs a PATCH of the user: If-Match against the current row, the

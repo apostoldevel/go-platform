@@ -12,6 +12,7 @@ import (
 	platform "github.com/apostoldevel/go-platform"
 	"github.com/apostoldevel/go-platform/lib/auth/jwt"
 	"github.com/apostoldevel/go-platform/lib/pgtx"
+	"github.com/apostoldevel/go-platform/lib/problem"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -142,5 +143,34 @@ func TestUsers_IptablePutRefusesUnknownKey_WithoutDB(t *testing.T) {
 	rec := do(srv(t, noDB{t}), "PUT", uid+"/iptable", `{"allow":["10.0.0.0/8"],"block":[]}`)
 	if rec.Code != 400 {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+type userJournal struct {
+	payload []byte
+}
+
+func (j *userJournal) Do(_ context.Context, _ pgtx.Session, req *pgtx.Request, _ func(context.Context, pgx.Tx) error) error {
+	j.payload = req.Payload
+	return problem.New(http.StatusServiceUnavailable, "test", "Journal captured", "")
+}
+
+func TestUserJournalFields(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, body, want string
+	}{
+		{"create", "/api/v2/users", `{"username":"sample","Password":"sample text","PASSWORD":"another sample"}`, `{"PASSWORD":"***","Password":"***","username":"sample"}`},
+		{"change", uid + "/actions/change-password", `{"OLD":"first sample","nEw":"second sample"}`, `{"OLD":"***","nEw":"***"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			journal := &userJournal{}
+			rec := do(srv(t, journal), "POST", tc.path, tc.body)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("journal was not reached: HTTP %d", rec.Code)
+			}
+			if string(journal.payload) != tc.want {
+				t.Fatal("unexpected journal fields")
+			}
+		})
 	}
 }

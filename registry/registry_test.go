@@ -2,6 +2,8 @@ package registry
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	platform "github.com/apostoldevel/go-platform"
 	"github.com/apostoldevel/go-platform/lib/auth/jwt"
 	"github.com/apostoldevel/go-platform/lib/pgtx"
+	"github.com/apostoldevel/go-platform/lib/problem"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -76,5 +79,35 @@ func TestValidation_WithoutDB(t *testing.T) {
 		if rec.Code != 400 {
 			t.Fatalf("%s: %d %s", name, rec.Code, rec.Body)
 		}
+	}
+}
+
+type registryJournal struct {
+	payload []byte
+}
+
+func (j *registryJournal) Do(_ context.Context, _ pgtx.Session, req *pgtx.Request, _ func(context.Context, pgx.Tx) error) error {
+	j.payload = req.Payload
+	return problem.New(http.StatusServiceUnavailable, "test", "Journal captured", "")
+}
+
+func TestRegistryWriteJournalFields(t *testing.T) {
+	for _, key := range []string{"value", "VaLuE"} {
+		t.Run(key, func(t *testing.T) {
+			journal := &registryJournal{}
+			body := `{"key":"CURRENT_USER","subkey":"sample","name":"setting","type":"string","` + key + `":"sample text"}`
+			rec := do(t, journal, "PUT", Prefix+"/values", body)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("journal was not reached: HTTP %d", rec.Code)
+			}
+			var fields map[string]string
+			if err := json.Unmarshal(journal.payload, &fields); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{"key": "CURRENT_USER", "subkey": "sample", "name": "setting", "type": "string", key: "***"}
+			if !maps.Equal(fields, want) {
+				t.Fatal("unexpected journal fields")
+			}
+		})
 	}
 }
