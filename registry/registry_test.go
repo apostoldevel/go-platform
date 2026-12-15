@@ -111,3 +111,17 @@ func TestRegistryWriteJournalFields(t *testing.T) {
 		})
 	}
 }
+
+func TestDeleteTreeRequiresSubkey(t *testing.T) {
+	for _, tc := range []struct{ name, query string }{
+		{"missing", "?key=CURRENT_USER"},
+		{"empty", "?key=CURRENT_USER&subkey="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := do(t, noDB{t}, "DELETE", Prefix+"/tree"+tc.query, "")
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status: %d, want 400", rec.Code)
+			}
+		})
+	}
+}

@@ -214,9 +214,9 @@ func (m *module) docs() []openapi.Doc {
 			Extra:       []openapi.Response{{Status: "409", Problem: true, Description: "The key has subkeys."}}},
 		{Method: "DELETE", Path: p + "/tree", ID: "registry_tree_delete", Tag: "registry", Administrative: true,
 			Summary:     "Delete a registry subtree",
-			Description: "Deletes the key, everything under it and all their values. When subkey is absent or empty the root itself is meant: the whole tree of the root." + admin,
-			Params:      []openapi.Param{root, subkey},
+			Description: "Deletes the specified subtree and all its values." + admin,
+			Params:      []openapi.Param{root, openapi.Q("subkey", openapi.String, true, "Non-empty path under the root; separate names with a backslash.")},
 			OK:          noContent("Deleted."),
-			Bad:         refusedMissing("key")},
+			Bad:         refusedMissing("key or subkey")},
 	}
 }

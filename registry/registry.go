@@ -342,6 +342,9 @@ func (m *module) deleteKey(w http.ResponseWriter, r *http.Request) {
 
 func (m *module) deleteTree(w http.ResponseWriter, r *http.Request) {
 	key, subkey, err := keyRef(r.URL.Query())
+	if err == nil && subkey == nil {
+		err = problem.New(400, "validation", "Bad request", "subkey is required")
+	}
 	if err != nil {
 		rest.Fail(w, r, m.log, err)
 		return

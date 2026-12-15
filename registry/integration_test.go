@@ -74,3 +74,49 @@ func TestIntegration_RegistryLifecycle(t *testing.T) {
 		t.Fatalf("delete tree: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestIntegration_RegistryDeleteSubtree(t *testing.T) {
+	l := live(t)
+	parent := fmt.Sprintf("go-tree-test-%d", time.Now().UnixNano())
+	target := parent + `\target`
+	child := target + `\child`
+	sibling := parent + `\sibling`
+	const root = "key=CURRENT_USER"
+	ref := func(subkey string) string { return root + "&subkey=" + url.QueryEscape(subkey) }
+
+	t.Cleanup(func() { l.Call("DELETE", Prefix+"/tree?"+ref(parent), "") })
+	for _, key := range []string{parent, target, child, sibling} {
+		body, err := json.Marshal(valueBody{
+			Key: new("CURRENT_USER"), SubKey: &key, Name: "sample", Type: "boolean", Value: json.RawMessage("true"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec := l.Call("PUT", Prefix+"/values", string(body)); rec.Code != 200 {
+			t.Fatalf("set up %q: %d %s", key, rec.Code, rec.Body)
+		}
+	}
+	count := func(key string, want int) {
+		t.Helper()
+		rec := l.Call("GET", Prefix+"/values?"+ref(key), "")
+		var values []json.RawMessage
+		if err := json.Unmarshal(rec.Body.Bytes(), &values); err != nil || rec.Code != 200 || len(values) != want {
+			t.Fatalf("values at %q: %d %s, want %d values", key, rec.Code, rec.Body, want)
+		}
+	}
+	for _, query := range []string{root, ref("")} {
+		if rec := l.Call("DELETE", Prefix+"/tree?"+query, ""); rec.Code != 400 {
+			t.Fatalf("status: %d, want 400", rec.Code)
+		}
+		for _, key := range []string{parent, target, child, sibling} {
+			count(key, 1)
+		}
+	}
+	if rec := l.Call("DELETE", Prefix+"/tree?"+ref(target), ""); rec.Code != 204 {
+		t.Fatalf("delete %q: %d %s", target, rec.Code, rec.Body)
+	}
+	count(target, 0)
+	count(child, 0)
+	count(parent, 1)
+	count(sibling, 1)
+}
