@@ -104,7 +104,7 @@ func TestIntegration_RegistryDeleteSubtree(t *testing.T) {
 			t.Fatalf("values at %q: %d %s, want %d values", key, rec.Code, rec.Body, want)
 		}
 	}
-	for _, query := range []string{root, ref("")} {
+	for _, query := range []string{root, ref(""), ref(" \t"), ref(`\\`), ref(` \ `)} {
 		if rec := l.Call("DELETE", Prefix+"/tree?"+query, ""); rec.Code != 400 {
 			t.Fatalf("status: %d, want 400", rec.Code)
 		}

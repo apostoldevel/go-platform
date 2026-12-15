@@ -116,6 +116,9 @@ func TestDeleteTreeRequiresSubkey(t *testing.T) {
 	for _, tc := range []struct{ name, query string }{
 		{"missing", "?key=CURRENT_USER"},
 		{"empty", "?key=CURRENT_USER&subkey="},
+		{"spaces", "?key=CURRENT_USER&subkey=+%09"},
+		{"separators", "?key=CURRENT_USER&subkey=%5C%5C"},
+		{"spaces and separators", "?key=CURRENT_USER&subkey=+%5C+"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := do(t, noDB{t}, "DELETE", Prefix+"/tree"+tc.query, "")

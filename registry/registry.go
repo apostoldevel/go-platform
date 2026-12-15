@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
+	"unicode"
 
 	platform "github.com/apostoldevel/go-platform"
 	"github.com/apostoldevel/go-platform/lib/pgtx"
@@ -342,7 +344,9 @@ func (m *module) deleteKey(w http.ResponseWriter, r *http.Request) {
 
 func (m *module) deleteTree(w http.ResponseWriter, r *http.Request) {
 	key, subkey, err := keyRef(r.URL.Query())
-	if err == nil && subkey == nil {
+	if err == nil && (subkey == nil || strings.TrimFunc(*subkey, func(r rune) bool {
+		return r == '\\' || unicode.IsSpace(r)
+	}) == "") {
 		err = problem.New(400, "validation", "Bad request", "subkey is required")
 	}
 	if err != nil {
