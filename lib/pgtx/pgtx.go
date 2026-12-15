@@ -537,10 +537,7 @@ func journalCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 // written as pError where the database takes it, so that a 4xx line says
 // what was refused, not only that it was.
 func (r *Runner) logRequest(ctx context.Context, tx pgx.Tx, req *Request, started time.Time, status int, code string) error {
-	var payload any
-	if len(req.Payload) > 0 {
-		payload = req.Payload
-	}
+	payload := req.journalPayload()
 	var rid any
 	if req.RequestID != "" && isUUID(req.RequestID) {
 		rid = req.RequestID

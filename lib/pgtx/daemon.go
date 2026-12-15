@@ -57,10 +57,7 @@ func (r *Runner) doDaemon(ctx context.Context, s Session, req *Request, fn func(
 	if method == http.MethodHead {
 		method = http.MethodGet // the guard of a route knows GET, never HEAD
 	}
-	var payload any
-	if len(req.Payload) > 0 {
-		payload = req.Payload
-	}
+	payload := req.journalPayload()
 	var rid any
 	if isUUID(req.RequestID) {
 		rid = req.RequestID
