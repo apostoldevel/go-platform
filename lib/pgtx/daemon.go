@@ -123,13 +123,32 @@ func (r *Runner) doDaemon(ctx context.Context, s Session, req *Request, fn func(
 		jctx, cancel := journalCtx(ctx)
 		defer cancel()
 		r.salvage(jctx, tx, req)
-		return p
+		return &endError{problem: p, state: sqlState(err)}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		req.LogID = 0 // the deferred rollback discards the row
 		return r.explain(ctx, req, err)
 	}
 	return nil
+}
+
+// endError exposes the SQLSTATE of a failed finalization while retaining the
+// original problem for the HTTP response.
+type endError struct {
+	problem error
+	state   string
+}
+
+func (e *endError) Error() string    { return e.problem.Error() }
+func (e *endError) Unwrap() error    { return e.problem }
+func (e *endError) SQLState() string { return e.state }
+
+func sqlState(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code
+	}
+	return ""
 }
 
 // salvage keeps begin's journal line when end could not complete it: the
