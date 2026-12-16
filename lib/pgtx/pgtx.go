@@ -125,9 +125,12 @@ func usableTitle(msg string) bool {
 // journalled is the problem's. LogID is the db.api_log row Do wrote, 0 when
 // the database does not journal or Do could not confirm the row.
 type Request struct {
-	Method    string
-	Path      string
-	Payload   []byte // jsonb or nil
+	Method string
+	Path   string
+	// Payload is the JSON body supplied for request logging, or nil.
+	// The runner masks selected fields before passing the payload to the
+	// database for logging and, on the daemon path, route authorization.
+	Payload   []byte
 	RequestID string // X-Request-Id, a UUID
 	Status    int
 	LogID     int64
