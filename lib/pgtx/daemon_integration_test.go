@@ -4,6 +4,7 @@ package pgtx_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -279,7 +280,8 @@ func TestIntegrationDaemon_TwoSessionsDoNotLeakIntoEachOther(t *testing.T) {
 			if err := json.Unmarshal(row, &l); err != nil {
 				return err
 			}
-			if l.Session != d.code {
+			// apiLog exposes the first 40 hex digits of the session digest.
+			if l.Session != fmt.Sprintf("%x", sha256.Sum256([]byte(d.code)))[:40] {
 				return errors.New("a request journalled under another session")
 			}
 		}
