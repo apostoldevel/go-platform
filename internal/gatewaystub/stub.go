@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -175,9 +176,9 @@ func (s *Stub) handle(w http.ResponseWriter, r *http.Request) {
 func (s *Stub) serve(c *conn, module, instance string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	registered := false
+	var registered atomic.Bool // read by the timer
 	regTimer := time.AfterFunc(s.opts.RegisterTimeout, func() {
-		if !registered {
+		if !registered.Load() {
 			s.close(c, 1008, "no /register within timeout")
 		}
 	})
@@ -212,7 +213,7 @@ func (s *Stub) serve(c *conn, module, instance string) {
 			}
 			continue
 		}
-		if !registered && f.Action != "/register" {
+		if !registered.Load() && f.Action != "/register" {
 			s.send(c, f.Error(409, "not registered"))
 			continue
 		}
@@ -235,7 +236,7 @@ func (s *Stub) serve(c *conn, module, instance string) {
 			s.registrations = append(s.registrations, reg)
 			s.changed.Broadcast()
 			s.mu.Unlock()
-			registered = true
+			registered.Store(true)
 			s.send(c, f.Result(map[string]any{"heartbeat_interval": s.opts.HeartbeatInterval, "instance_id": instance, "gateway_worker": 4242, "gateway_node": "stub:4242", "suspect_after": s.opts.SuspectAfter, "offline_after": s.opts.OfflineAfter}))
 			go s.watchHeartbeat(ctx, c)
 		case "/heartbeat":
