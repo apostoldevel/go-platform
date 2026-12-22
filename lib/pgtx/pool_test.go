@@ -87,10 +87,10 @@ func TestNewPool_OptionWinsOverDSN(t *testing.T) {
 	}
 }
 
-// A database that does not answer is a fast 500 "internal" within
+// A database that does not answer is a 503 within
 // BeginTimeout, on both roads — not a wait for the request's own context
 // (here 5 s, in service the gateway's 30 s).
-func TestDo_BeginOnASilentDatabaseIsAFast500(t *testing.T) {
+func TestDo_BeginOnASilentDatabaseIsAFast503(t *testing.T) {
 	pool, err := NewPool(context.Background(), silentServer(t))
 	if err != nil {
 		t.Fatal(err)
@@ -108,8 +108,8 @@ func TestDo_BeginOnASilentDatabaseIsAFast500(t *testing.T) {
 			})
 			took := time.Since(started)
 			var p *problem.Problem
-			if !errors.As(err, &p) || p.Status != 500 || p.Type == "" {
-				t.Fatalf("err %v, want a 500 problem", err)
+			if !errors.As(err, &p) || p.Status != 503 || p.Type == "" {
+				t.Fatalf("err %v, want a 503 problem", err)
 			}
 			if took < 250*time.Millisecond || took > 2*time.Second {
 				t.Fatalf("took %v: want the 300ms deadline, not the request's 5s", took)

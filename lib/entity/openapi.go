@@ -92,6 +92,7 @@ func (m *Module) form() []formRoute {
 		return append(rs,
 			openapi.Response{Status: "401", Problem: true, Description: "No bearer token, a token that does not verify or has expired, or a session the database does not know. Carries WWW-Authenticate."},
 			openapi.Response{Status: "403", Problem: true, Description: "The database refused: the route is not open to this session, or a right is missing (ERR-403-…)."},
+			openapi.Response{Status: "503", Problem: true, Description: "No database connection in time (urn:apostol:error:database-unavailable): nothing was executed, repeat the request after Retry-After seconds. The gateway answers 503 with Retry-After of its own while no instance is ready."},
 			openapi.Response{Status: "default", Problem: true, Description: "Any other refusal of the error catalogue: the status is the GGG of its ERR-GGG-CCC code (400 where that is not a status). A failure of the service itself is 500 with type urn:apostol:error:internal."})
 	}
 	bad := func(what string) openapi.Response {

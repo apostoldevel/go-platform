@@ -34,7 +34,9 @@ type session struct {
 
 func (c *Client) runSession(ctx context.Context) (registered bool, err error) {
 	c.setState(Connecting)
-	token, err := c.cfg.Token(ctx)
+	connectCtx, cancelConnect := c.connecting(ctx)
+	defer cancelConnect()
+	token, err := c.cfg.Token(connectCtx)
 	if err != nil {
 		return false, fmt.Errorf("%w: token: %v", errDial, err)
 	}
@@ -57,7 +59,7 @@ func (c *Client) runSession(ctx context.Context) (registered bool, err error) {
 		}}
 	}
 	url := fmt.Sprintf("%s/%s/%s", c.cfg.URL, c.cfg.Module, c.cfg.Instance)
-	dialCtx, cancelDial := context.WithTimeout(ctx, 10*time.Second)
+	dialCtx, cancelDial := context.WithTimeout(connectCtx, 10*time.Second)
 	defer cancelDial()
 	ws, resp, err := websocket.Dial(dialCtx, url, &websocket.DialOptions{
 		HTTPClient: httpClient,
@@ -69,6 +71,7 @@ func (c *Client) runSession(ctx context.Context) (registered bool, err error) {
 		}
 		return false, fmt.Errorf("%w: %v", errDial, err)
 	}
+	c.connected()
 	ws.SetReadLimit(frame.MaxSize + 1024)
 	sctx, cancel := context.WithCancel(ctx)
 	s := &session{c: c, ws: ws, ctx: sctx, cancel: cancel, pending: map[string]chan frame.Frame{}, done: make(chan struct{})}
@@ -188,9 +191,7 @@ wait:
 	}
 	_, _ = s.call("/unregister", map[string]any{"reason": req.reason}, 2*time.Second)
 	s.close(websocket.StatusNormalClosure, "unregistered")
-	c.mu.Lock()
-	close(c.drained)
-	c.mu.Unlock()
+	c.finishDrain()
 	return errDrained
 }
 

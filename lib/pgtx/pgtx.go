@@ -91,7 +91,7 @@ type Runner struct {
 	Logger   *slog.Logger
 	// BeginTimeout bounds how long a request waits to start its transaction
 	// (a free connection, a new one, BEGIN); zero means DefaultBeginTimeout.
-	// A database that does not answer is a fast 500, not a wait for the
+	// A wait that runs out is a 503 with Retry-After, not a wait for the
 	// gateway's cut-off.
 	BeginTimeout time.Duration
 	// titles: the catalogue message of each code the platform refuses with
@@ -448,7 +448,7 @@ func (r *Runner) Do(ctx context.Context, s Session, req *Request, fn func(ctx co
 	}
 	tx, err := r.begin(ctx)
 	if err != nil {
-		return r.internal("begin", err)
+		return r.notStarted(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
@@ -689,6 +689,23 @@ func (r *Runner) internal(where string, err error) error {
 		r.Logger.Error("database failure", "where", where, "err", err)
 	}
 	return problem.New(500, "internal", "Internal error", fmt.Sprintf("%s failed", where))
+}
+
+// retryAfter is the Retry-After of a request that found no connection, in
+// seconds: the gateway's own for an instance that is not ready.
+const retryAfter = 1
+
+// notStarted is the problem of a request whose transaction did not start.
+// When the wait ran out (a pool with every connection taken, a database that
+// does not answer) nothing was executed and the request may be repeated:
+// 503. Any other failure — a refused connection, a refused login, a client
+// that hung up — is internal.
+func (r *Runner) notStarted(err error) error {
+	var ne net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout() {
+		return problem.Unavailable("database-unavailable", "Service unavailable", "no database connection in time", retryAfter)
+	}
+	return r.internal("begin", err)
 }
 
 func isUUID(s string) bool {

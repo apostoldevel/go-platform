@@ -45,7 +45,7 @@ func (r *Runner) doDaemon(ctx context.Context, s Session, req *Request, fn func(
 	req.LogID = 0
 	tx, err := r.begin(ctx)
 	if err != nil {
-		return r.internal("begin", err)
+		return r.notStarted(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 

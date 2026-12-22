@@ -6,7 +6,7 @@
 // Catalogue errors carry the ERR-GGG-CCC code in both `type` and `code`; the
 // HTTP status is GGG whenever it is a valid HTTP status, else 400. Errors of
 // the module itself use a slug: unauthorized, validation, not-found,
-// precondition-failed, conflict, internal. A module-side problem that has a
+// precondition-failed, conflict, internal, database-unavailable. A module-side problem that has a
 // catalogue code keeps its slug in `type` (the class of the problem, stable
 // for readers that branch on it) and carries the code in `code` — `code` is
 // the machine key in every case, `null` only where the catalogue has none.
@@ -16,6 +16,9 @@
 // error="invalid_token"` for every other 401 — a token refused, a session the
 // database does not know or refuses — with the detail as `error_description`
 // where §3 lets it stand.
+//
+// A 503 (Unavailable) carries `Retry-After`: the request did not start and
+// may be sent again.
 package problem
 
 import (
@@ -36,6 +39,7 @@ type Problem struct {
 	Code      *string `json:"code" doc:"The machine key ERR-GGG-CCC of the error catalogue; null where the catalogue has none."` // ERR-GGG-CCC or null
 
 	noCredentials bool // a 401 to a request with no bearer: challenge without an error code
+	retryAfter    int  // seconds of Retry-After; 0: no header
 }
 
 // Error implements error.
@@ -111,6 +115,14 @@ func (p *Problem) NoCredentials() *Problem {
 	return &out
 }
 
+// Unavailable is the 503 of a request that could not start and may be sent
+// again after retryAfter seconds.
+func Unavailable(slug, title, detail string, retryAfter int) *Problem {
+	p := New(http.StatusServiceUnavailable, slug, title, detail)
+	p.retryAfter = retryAfter
+	return p
+}
+
 // challenge is the WWW-Authenticate value of a 401 (RFC 6750 §3).
 func (p *Problem) challenge() string {
 	if p.noCredentials {
@@ -163,6 +175,9 @@ func (p *Problem) Write(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	if out.Status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", out.challenge())
+	}
+	if out.retryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(out.retryAfter))
 	}
 	if out.RequestID != "" {
 		w.Header().Set("X-Request-Id", out.RequestID)

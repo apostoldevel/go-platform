@@ -235,7 +235,7 @@ func TestDrain_StatusThenWaitThenUnregisterThen1000(t *testing.T) {
 	if unreg.Reason != "test" {
 		t.Fatalf("unregister %+v", unreg)
 	}
-	if codes := stub.CloseCodes(); len(codes) == 0 || codes[len(codes)-1] != 1000 {
+	if codes := stub.WaitCloseCodes(t, 1, time.Second); codes[len(codes)-1] != 1000 {
 		t.Fatalf("close codes %v, want …1000", codes)
 	}
 	rec.Wait(t, gatewayclient.EventDrained, time.Second)

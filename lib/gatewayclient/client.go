@@ -116,8 +116,11 @@ type Client struct {
 	// statusMu serialises every /status, held across the call: what the
 	// gateway last heard is then session.said, and nothing follows draining
 	statusMu sync.Mutex
-	drainCh  chan drainReq
-	drained  chan struct{}
+	drainCh  chan drainReq // the pending drain; sent and cleared under mu
+	drained  chan struct{} // closed when a drain has completed
+	// stopConnect cuts the token call and the handshake of the connection
+	// being opened; nil once the socket is open
+	stopConnect context.CancelFunc
 }
 
 type drainReq struct {
@@ -229,6 +232,11 @@ func (c *Client) Run(ctx context.Context) error {
 		if registered {
 			attempt = 0
 		}
+		if !errors.Is(err, errDrained) && c.drainPending() {
+			c.log.Info("drained without a gateway session")
+			c.finishDrain()
+			err = errDrained
+		}
 		var wait time.Duration
 		switch {
 		case ctx.Err() != nil:
@@ -279,12 +287,21 @@ func (c *Client) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(wait):
+		case <-c.drainCh:
+			c.log.Info("drained without a gateway session")
+			c.finishDrain()
+			c.emit(EventDrained)
+			return nil
 		}
 	}
 }
 
 // Drain announces draining, waits for in-flight requests (bounded by
-// DrainDeadline), unregisters and closes; Run then returns nil.
+// DrainDeadline), unregisters and closes; Run then returns nil. Without a
+// session (the gateway unreachable, the handshake rejected, a pause before
+// the next attempt) there is nobody to tell: Run stops connecting and
+// returns nil at once, and requests in flight are left to the HTTP server's
+// own shutdown. After a completed drain it returns nil and does nothing.
 func (c *Client) Drain(ctx context.Context, reason string) error {
 	return c.drain(ctx, reason, c.cfg.DrainDeadline)
 }
@@ -292,12 +309,21 @@ func (c *Client) Drain(ctx context.Context, reason string) error {
 func (c *Client) drain(ctx context.Context, reason string, deadline time.Duration) error {
 	c.mu.Lock()
 	drained := c.drained
-	c.mu.Unlock()
+	select {
+	case <-drained: // nothing to stop; a request left here would stop the next Run
+		c.mu.Unlock()
+		return nil
+	default:
+	}
 	select {
 	case c.drainCh <- drainReq{reason: reason, deadline: deadline}:
 	default:
 		// a drain is already pending
 	}
+	if c.stopConnect != nil {
+		c.stopConnect()
+	}
+	c.mu.Unlock()
 	select {
 	case <-drained:
 		return nil
@@ -305,6 +331,37 @@ func (c *Client) drain(ctx context.Context, reason string, deadline time.Duratio
 		return ctx.Err()
 	}
 }
+
+// drainPending says whether a Drain waits to be served.
+func (c *Client) drainPending() bool { return len(c.drainCh) > 0 }
+
+// finishDrain completes every Drain that waits, and drops a request that
+// came while the served one was running: it is answered too.
+func (c *Client) finishDrain() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	select {
+	case <-c.drainCh:
+	default:
+	}
+	close(c.drained)
+}
+
+// connecting is the context of the token call and the handshake: a Drain
+// cancels it, and one that is already pending finds it cancelled. connected
+// takes the socket out of a Drain's reach: from there on the session drains.
+func (c *Client) connecting(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	c.mu.Lock()
+	c.stopConnect = cancel
+	if c.drainPending() {
+		cancel()
+	}
+	c.mu.Unlock()
+	return ctx, cancel
+}
+
+func (c *Client) connected() { c.mu.Lock(); c.stopConnect = nil; c.mu.Unlock() }
 
 // SetOverloaded announces overloaded (true) or ready (false); between
 // connections it is kept and told at the next registration. Nothing is sent
