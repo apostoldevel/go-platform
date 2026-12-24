@@ -107,9 +107,8 @@ func Parse(v url.Values) (Params, error) {
 			}
 			p.Search = append(p.Search, c)
 		default:
-			family, _, _ := strings.Cut(k, "[")
-			if reserved.MatchString(family) {
-				return p, fmt.Errorf("unknown parameter %q (list parameters: filter[…], sort, fields, page[limit], page[offset])", k)
+			if Reserved(k) {
+				return p, &UnknownParameter{Name: k}
 			}
 		}
 	}
@@ -171,4 +170,18 @@ func (p Params) JSONArgs() (search, orderby, fields []byte) {
 		fields, _ = json.Marshal(p.Fields)
 	}
 	return
+}
+
+// Reserved reports whether the family before the first bracket consists
+// entirely of lowercase ASCII letters.
+func Reserved(name string) bool {
+	family, _, _ := strings.Cut(name, "[")
+	return reserved.MatchString(family)
+}
+
+// UnknownParameter identifies a reserved name outside the list language.
+type UnknownParameter struct{ Name string }
+
+func (e *UnknownParameter) Error() string {
+	return fmt.Sprintf("unknown parameter %q (list parameters: filter[…], sort, fields, page[limit], page[offset])", e.Name)
 }

@@ -46,5 +46,5 @@ func (m *module) Prefixes() []string { return []string{apiLog.Prefix} }
 // journal is written by api.log_request on every request.
 func (m *module) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+apiLog.Prefix, apiLog.List(m.cfg.Doer, m.log))
-	mux.HandleFunc("GET "+apiLog.Prefix+"/{id}", apiLog.Get(m.cfg.Doer, m.log))
+	rest.Handle(mux, "GET "+apiLog.Prefix+"/{id}", apiLog.Get(m.cfg.Doer, m.log))
 }

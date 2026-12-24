@@ -64,21 +64,12 @@ func (m *module) Routes(mux *http.ServeMux) {
 	d, log := m.cfg.Doer, m.log
 	// the tree and the reports are catalogues: the whole of what the caller
 	// may read, as an array (limit 0 lifts the default 500 of api.sql)
-	mux.HandleFunc("GET "+Prefix+"/tree", rest.CallRowsOf(d, log, "list_report_tree", catalogue))
-	mux.HandleFunc("GET "+Prefix, rest.CallRowsOf(d, log, "list_report", catalogue))
-	mux.HandleFunc("POST "+Prefix+"/{id}/actions/build-form", m.buildForm)
-	mux.HandleFunc("POST "+Prefix+"/{id}/actions/build", m.build)
+	rest.Handle(mux, "GET "+Prefix+"/tree", rest.CallRowsHandler(d, log, "list_report_tree", pgtx.Args{"limit": 0}))
+	rest.Handle(mux, "GET "+Prefix, rest.CallRowsHandler(d, log, "list_report", pgtx.Args{"limit": 0}))
+	rest.Handle(mux, "POST "+Prefix+"/{id}/actions/build-form", m.buildForm)
+	rest.Handle(mux, "POST "+Prefix+"/{id}/actions/build", m.build)
 	mux.HandleFunc("GET "+ready.Prefix, ready.List(d, log))
-	mux.HandleFunc("GET "+ready.Prefix+"/{id}", rest.CallRowHandler(d, log, "get_report_ready", idArgs))
-}
-
-// catalogue is the call of a whole catalogue; it takes no query parameter,
-// so that a filter or a page the list would ignore is refused, not dropped.
-func catalogue(r *http.Request) (pgtx.Args, error) {
-	if r.URL.RawQuery != "" {
-		return nil, problem.New(400, "validation", "Bad request", "the list takes no query parameters")
-	}
-	return pgtx.Args{"limit": 0}, nil
+	rest.Handle(mux, "GET "+ready.Prefix+"/{id}", rest.CallRowHandler(d, log, "get_report_ready", idArgs))
 }
 
 func idArgs(r *http.Request) (pgtx.Args, error) {

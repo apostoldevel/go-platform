@@ -67,15 +67,15 @@ func (m *module) Prefixes() []string { return []string{prefix} }
 // Routes registers the publishers and the caller's listeners on the mux.
 func (m *module) Routes(mux *http.ServeMux) {
 	d, log := m.cfg.Doer, m.log
-	mux.HandleFunc("GET "+publishers, rest.CallRowsHandler(d, log, "list_publisher", pgtx.Args{"orderby": json.RawMessage(`["code ASC"]`), "limit": 0}))
-	mux.HandleFunc("GET "+publishers+"/{code}", rest.CallRowHandler(d, log, "get_publisher", func(r *http.Request) (pgtx.Args, error) {
+	rest.Handle(mux, "GET "+publishers, rest.CallRowsHandler(d, log, "list_publisher", pgtx.Args{"orderby": json.RawMessage(`["code ASC"]`), "limit": 0}))
+	rest.Handle(mux, "GET "+publishers+"/{code}", rest.CallRowHandler(d, log, "get_publisher", func(r *http.Request) (pgtx.Args, error) {
 		code, err := codeOf(r, "code")
 		return pgtx.Args{"code": code}, err
 	}))
 	// the caller's own listeners: api.list_my_listener / get_my_listener
 	// (db-platform 1.2.31) take the session from the context the database
 	// opened, never from the request — and do not answer the session code
-	mux.HandleFunc("GET "+prefix+"/listeners", func(w http.ResponseWriter, r *http.Request) {
+	rest.Handle(mux, "GET "+prefix+"/listeners", func(w http.ResponseWriter, r *http.Request) {
 		var rows []json.RawMessage
 		err := d.Do(r.Context(), platform.SessionOf(r), rest.ReqOf(r, 200, nil), func(ctx context.Context, tx pgx.Tx) (err error) {
 			rows, err = pgtx.Call(ctx, tx, "list_my_listener", nil)
@@ -94,7 +94,7 @@ func (m *module) Routes(mux *http.ServeMux) {
 		body, _ := json.Marshal(rows)
 		rest.WriteJSON(w, 200, body)
 	})
-	mux.HandleFunc("GET "+prefix+"/listeners/{publisher}/{identity}", rest.RowFunc(d, log, func(r *http.Request) (pgtx.Args, error) {
+	rest.Handle(mux, "GET "+prefix+"/listeners/{publisher}/{identity}", rest.RowFunc(d, log, func(r *http.Request) (pgtx.Args, error) {
 		publisher, err := codeOf(r, "publisher")
 		if err != nil {
 			return nil, err

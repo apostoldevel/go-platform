@@ -175,6 +175,9 @@ func ReadBodyLimit(r *http.Request, into any, limit int64) ([]byte, error) {
 		}
 		return nil, bad
 	}
+	if dec.Decode(new(json.RawMessage)) != io.EOF {
+		return nil, problem.New(400, "validation", "Bad request", "trailing data after JSON value")
+	}
 	return raw, nil
 }
 
@@ -434,7 +437,7 @@ func (res Resource) List(d Doer, log *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		params, err := query.Parse(r.URL.Query())
 		if err != nil {
-			Fail(w, r, log, problem.New(400, "validation", "Bad request", err.Error()))
+			Fail(w, r, log, QueryError(err))
 			return
 		}
 		if err := CheckFields(params.Fields, res.Columns); err != nil {
@@ -686,4 +689,14 @@ func Once(w http.ResponseWriter, r *http.Request, d Doer, idem *Idempotency, raw
 		return
 	}
 	ans.Write(w, replayed)
+}
+
+// QueryError translates list parser failures into request problems.
+func QueryError(err error) *problem.Problem {
+	bad := problem.New(400, "validation", "Bad request", err.Error())
+	var unknown *query.UnknownParameter
+	if errors.As(err, &unknown) {
+		return bad.WithCode(problem.CodeJSONKey)
+	}
+	return bad
 }

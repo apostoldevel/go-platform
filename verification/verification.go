@@ -87,9 +87,9 @@ func (m *module) Prefixes() []string { return []string{prefix} }
 // Routes registers the codes and their two actions on the shared mux.
 func (m *module) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+codes.Prefix, codes.List(m.cfg.Doer, m.log))
-	mux.HandleFunc("GET "+codes.Prefix+"/{id}", codes.Get(m.cfg.Doer, m.log))
-	mux.HandleFunc("POST "+codes.Prefix, m.create)
-	mux.HandleFunc("POST "+codes.Prefix+"/confirm", m.confirm)
+	rest.Handle(mux, "GET "+codes.Prefix+"/{id}", codes.Get(m.cfg.Doer, m.log))
+	rest.Handle(mux, "POST "+codes.Prefix, m.create)
+	rest.Handle(mux, "POST "+codes.Prefix+"/confirm", m.confirm)
 }
 
 // create is POST /verification/codes {type, code?}: a new code for the

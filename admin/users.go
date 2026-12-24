@@ -29,15 +29,15 @@ var users = rest.Writable{
 func (m *module) userRoutes(mux *http.ServeMux) {
 	p := users.Prefix
 	users.Routes(mux, m.cfg.Doer, m.idem, m.log)
-	mux.HandleFunc("PATCH "+p+"/{id}/profile", m.userProfile)
-	mux.HandleFunc("POST "+p+"/{id}/actions/{action}", m.userAction)
-	mux.HandleFunc("GET "+p+"/{id}/iptable", m.userIptableGet)
-	mux.HandleFunc("PUT "+p+"/{id}/iptable", m.userIptablePut)
-	mux.HandleFunc("GET "+p+"/{id}/memberships", m.userMemberships)
+	rest.Handle(mux, "PATCH "+p+"/{id}/profile", m.userProfile)
+	rest.Handle(mux, "POST "+p+"/{id}/actions/{action}", m.userAction)
+	rest.Handle(mux, "GET "+p+"/{id}/iptable", m.userIptableGet)
+	rest.Handle(mux, "PUT "+p+"/{id}/iptable", m.userIptablePut)
+	rest.Handle(mux, "GET "+p+"/{id}/memberships", m.userMemberships)
 	for _, ms := range memberships {
-		mux.HandleFunc("GET "+p+"/{id}/"+ms.path, m.membershipList(ms))
-		mux.HandleFunc("POST "+p+"/{id}/"+ms.path, m.membershipAdd(ms))
-		mux.HandleFunc("DELETE "+p+"/{id}/"+ms.path+"/{gid}", m.membershipDelete(ms))
+		rest.Handle(mux, "GET "+p+"/{id}/"+ms.path, m.membershipList(ms))
+		rest.Handle(mux, "POST "+p+"/{id}/"+ms.path, m.membershipAdd(ms))
+		rest.HandleEmpty(mux, "DELETE "+p+"/{id}/"+ms.path+"/{gid}", m.membershipDelete(ms))
 	}
 }
 
@@ -148,6 +148,10 @@ func (m *module) userAction(w http.ResponseWriter, r *http.Request) {
 		return
 	default:
 		rest.Fail(w, r, m.log, problem.New(404, "not-found", "Not found", "no such action"))
+		return
+	}
+	if err := rest.EmptyBody(r); err != nil {
+		rest.Fail(w, r, m.log, err)
 		return
 	}
 	var row json.RawMessage

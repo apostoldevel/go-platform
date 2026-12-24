@@ -23,6 +23,10 @@ Key characteristics:
 * **Every answer of the process is JSON**: a row, a list `{items, total, limit, offset}` or a `problem+json` — including `404`, `405` (with `Allow`) and a query string the host cannot parse (`400`). Nothing of `net/http`'s own text answers reaches the client.
 * **Versions are linked by a constant.** `platform.DBPlatform` is the db-platform version the integration tests last ran against; the run checks it against the database's `VERSION` file.
 
+### Upgrading action routes
+
+Before updating the platform pin, list the external parameters of each workflow action in a shared `rest.ActionKeys` map keyed by entity code and action code. Pass it to `entity.Config.ActionKeys` (or directly to `entity.Entity.ActionKeys`) and `object.Config.ActionKeys`. Unlisted actions accept an empty body or `{}`. Unknown keys, including case differences, return HTTP 400. Method routes resolve the action on the visible object when the body contains keys.
+
 ### How it fits into Apostol
 
 ```

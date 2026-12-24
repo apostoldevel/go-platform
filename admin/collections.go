@@ -110,14 +110,14 @@ func (m *module) collectionRoutes(mux *http.ServeMux) {
 	for _, c := range []collection{groups, areas, interfaces} {
 		p := c.Prefix
 		c.Routes(mux, m.cfg.Doer, m.idem, m.log)
-		mux.HandleFunc("GET "+p+"/{id}/members", m.membersList(c))
-		mux.HandleFunc("POST "+p+"/{id}/members", m.membersAdd(c))
-		mux.HandleFunc("DELETE "+p+"/{id}/members/{uid}", m.membersDelete(c))
+		rest.Handle(mux, "GET "+p+"/{id}/members", m.membersList(c))
+		rest.Handle(mux, "POST "+p+"/{id}/members", m.membersAdd(c))
+		rest.HandleEmpty(mux, "DELETE "+p+"/{id}/members/{uid}", m.membersDelete(c))
 	}
-	mux.HandleFunc("POST "+areas.Prefix+"/{id}/actions/{action}", m.areaAction)
-	mux.HandleFunc("POST "+areas.Prefix+"/actions/clear", m.areasClear)
-	mux.HandleFunc("GET "+areaTypes.Prefix, rest.CallRowsHandler(m.cfg.Doer, m.log, "list_area_type", pgtx.Args{"limit": 0}))
-	mux.HandleFunc("GET "+locales.Prefix, rest.CallRowsHandler(m.cfg.Doer, m.log, "list_locale", pgtx.Args{"orderby": json.RawMessage(`["code ASC"]`), "limit": 0}))
+	rest.HandleEmpty(mux, "POST "+areas.Prefix+"/{id}/actions/{action}", m.areaAction)
+	rest.HandleEmpty(mux, "POST "+areas.Prefix+"/actions/clear", m.areasClear)
+	rest.Handle(mux, "GET "+areaTypes.Prefix, rest.CallRowsHandler(m.cfg.Doer, m.log, "list_area_type", pgtx.Args{"limit": 0}))
+	rest.Handle(mux, "GET "+locales.Prefix, rest.CallRowsHandler(m.cfg.Doer, m.log, "list_locale", pgtx.Args{"orderby": json.RawMessage(`["code ASC"]`), "limit": 0}))
 	mux.HandleFunc("GET "+sessions.Prefix, sessions.List(m.cfg.Doer, m.log))
 }
 

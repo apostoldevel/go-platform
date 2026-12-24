@@ -50,8 +50,8 @@ func (m *module) Prefixes() []string { return []string{notices.Prefix} }
 func (m *module) Routes(mux *http.ServeMux) {
 	p := notices.Prefix
 	mux.HandleFunc("GET "+p, notices.List(m.cfg.Doer, m.log))
-	mux.HandleFunc("POST "+p+"/{id}/actions/mark", m.mark)
-	mux.HandleFunc("POST "+p+"/actions/mark-all", m.markAll)
+	rest.Handle(mux, "POST "+p+"/{id}/actions/mark", m.mark)
+	rest.Handle(mux, "POST "+p+"/actions/mark-all", m.markAll)
 }
 
 // mark is POST /notices/{id}/actions/mark.

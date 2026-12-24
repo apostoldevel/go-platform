@@ -39,8 +39,9 @@ type Doer = rest.Doer
 
 // Config wires the package.
 type Config struct {
-	Doer   Doer
-	Logger *slog.Logger
+	ActionKeys rest.ActionKeys
+	Doer       Doer
+	Logger     *slog.Logger
 }
 
 type module struct {
@@ -58,23 +59,6 @@ var fileColumns = rest.ColumnsOf(FileRow{})
 // codeRe is an action code or an entity code: a plain identifier.
 var codeRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
-// paramsOf reads the optional parameters of an action: a JSON object or
-// nothing; anything else is 400. Returned as nil when absent.
-func paramsOf(r *http.Request) (json.RawMessage, error) {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil {
-		return nil, problem.New(400, "validation", "Bad request", "cannot read the body")
-	}
-	raw = []byte(strings.TrimSpace(string(raw)))
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	if !json.Valid(raw) || raw[0] != '{' {
-		return nil, problem.New(400, "validation", "Bad request", "the body must be a JSON object or empty")
-	}
-	return raw, nil
-}
-
 // New returns the package as a platform.Module.
 func New(cfg Config) platform.Module {
 	if cfg.Logger == nil {
@@ -90,18 +74,18 @@ func (m *module) Prefixes() []string { return []string{objects.Prefix, search} }
 func (m *module) Routes(mux *http.ServeMux) {
 	d, log := m.cfg.Doer, m.log
 	p := objects.Prefix
-	mux.HandleFunc("GET "+search, m.search)
+	rest.Handle(mux, "GET "+search, m.search, "q", "entities")
 	mux.HandleFunc("GET "+p, objects.List(d, log))
-	mux.HandleFunc("GET "+p+"/{id}", objects.Get(d, log))
-	mux.HandleFunc("GET "+p+"/{id}/methods", m.methods)
-	mux.HandleFunc("POST "+p+"/{id}/actions/{action}", m.run("action", codeRe.MatchString, "execute_object_action", "code"))
-	mux.HandleFunc("POST "+p+"/{id}/methods/{method}", m.run("method", rest.IsUUID, "execute_method", "method"))
+	rest.Handle(mux, "GET "+p+"/{id}", objects.Get(d, log))
+	rest.Handle(mux, "GET "+p+"/{id}/methods", m.methods)
+	rest.Handle(mux, "POST "+p+"/{id}/actions/{action}", m.run("action", codeRe.MatchString, "execute_object_action", "code"))
+	rest.Handle(mux, "POST "+p+"/{id}/methods/{method}", m.run("method", rest.IsUUID, "execute_method", "method"))
 	rest.Access{Resource: objects, ListFn: "api.object_access", DecodeFn: "api.decode_object_access", DecodeMyFn: "api.decode_my_object_access", MaxMask: rest.MaskBits6, Set: chmodo}.Routes(mux, d, log)
 	mux.HandleFunc("GET "+p+"/{id}/files", m.files)
-	mux.HandleFunc("POST "+p+"/{id}/files", m.filesAdd)
-	mux.HandleFunc("DELETE "+p+"/{id}/files", m.filesClear)
-	mux.HandleFunc("GET "+p+"/{id}/files/{file}", m.file)
-	mux.HandleFunc("DELETE "+p+"/{id}/files/{file}", m.fileDelete)
+	rest.Handle(mux, "POST "+p+"/{id}/files", m.filesAdd)
+	rest.HandleEmpty(mux, "DELETE "+p+"/{id}/files", m.filesClear)
+	rest.Handle(mux, "GET "+p+"/{id}/files/{file}", m.file)
+	rest.HandleEmpty(mux, "DELETE "+p+"/{id}/files/{file}", m.fileDelete)
 }
 
 // chmodo is one grant on an object (AOU); api.chmodo decides who may. The
@@ -125,7 +109,7 @@ func (m *module) files(w http.ResponseWriter, r *http.Request) {
 	}
 	params, err := query.Parse(r.URL.Query())
 	if err != nil {
-		rest.Fail(w, r, m.log, problem.New(400, "validation", "Bad request", err.Error()))
+		rest.Fail(w, r, m.log, rest.QueryError(err))
 		return
 	}
 	if err := rest.CheckFields(params.Fields, fileColumns); err != nil {
@@ -429,7 +413,7 @@ func (m *module) run(what string, valid func(string) bool, fn, key string) http.
 			rest.Fail(w, r, m.log, problem.New(400, "validation", "Bad request", "bad "+what))
 			return
 		}
-		params, err := paramsOf(r)
+		params, fields, err := rest.ActionBody(r)
 		if err != nil {
 			rest.Fail(w, r, m.log, err)
 			return
@@ -437,8 +421,26 @@ func (m *module) run(what string, valid func(string) bool, fn, key string) http.
 		var row json.RawMessage
 		req := rest.ReqOf(r, 200, params)
 		err = m.cfg.Doer.Do(r.Context(), platform.SessionOf(r), req, func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := objects.GetRow(ctx, tx, id); err != nil {
-				return err
+			visible, readErr := objects.GetRow(ctx, tx, id)
+			if readErr != nil {
+				return readErr
+			}
+			if len(fields) > 0 {
+				var obj struct{ EntityCode string }
+				if err := json.Unmarshal(visible, &obj); err != nil {
+					return err
+				}
+				action := key
+				if what == "method" {
+					code, err := methodAction(ctx, tx, id, key)
+					if err != nil {
+						return err
+					}
+					action = code
+				}
+				if err := m.cfg.ActionKeys.Check(obj.EntityCode, action, fields); err != nil {
+					return err
+				}
 			}
 			if _, err := pgtx.Call(ctx, tx, fn, pgtx.Args{"object": id, argKey: key, "params": pgtx.JSON(params)}); err != nil {
 				return err
@@ -466,4 +468,22 @@ func (m *module) run(what string, valid func(string) bool, fn, key string) http.
 		rest.SetETag(w, row)
 		rest.WriteJSON(w, 200, row)
 	}
+}
+
+// methodAction resolves only methods available on the visible object.
+func methodAction(ctx context.Context, tx pgx.Tx, id, method string) (string, error) {
+	rows, err := pgtx.Call(ctx, tx, "get_object_methods", pgtx.Args{"object": id})
+	if err != nil {
+		return "", err
+	}
+	for _, row := range rows {
+		var m struct{ ID, ActionCode string }
+		if err := json.Unmarshal(row, &m); err != nil {
+			return "", err
+		}
+		if strings.EqualFold(m.ID, method) {
+			return m.ActionCode, nil
+		}
+	}
+	return "", nil
 }

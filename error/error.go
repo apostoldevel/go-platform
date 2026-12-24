@@ -87,7 +87,7 @@ func (m *module) Prefixes() []string { return []string{errors.Prefix} }
 // Routes registers the catalogue and the lookup by code on the shared mux.
 func (m *module) Routes(mux *http.ServeMux) {
 	errors.Routes(mux, m.cfg.Doer, m.idem, m.log)
-	mux.HandleFunc("GET "+errors.Prefix+"/by-code/{code}", rest.CallRowHandler(m.cfg.Doer, m.log,
+	rest.Handle(mux, "GET "+errors.Prefix+"/by-code/{code}", rest.CallRowHandler(m.cfg.Doer, m.log,
 		"get_error_by_code", func(r *http.Request) (pgtx.Args, error) {
 			code := r.PathValue("code")
 			if !codeRe.MatchString(code) {

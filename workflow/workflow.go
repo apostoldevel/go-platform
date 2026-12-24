@@ -204,18 +204,18 @@ func (m *module) Routes(mux *http.ServeMux) {
 	d, log := m.cfg.Doer, m.log
 	for _, ro := range []rest.Resource{entities, actions, priorities} {
 		mux.HandleFunc("GET "+ro.Prefix, ro.List(d, log))
-		mux.HandleFunc("GET "+ro.Prefix+"/{id}", ro.Get(d, log))
+		rest.Handle(mux, "GET "+ro.Prefix+"/{id}", ro.Get(d, log))
 	}
-	mux.HandleFunc("GET "+stateTypes.Prefix, rest.CallRowsHandler(d, log, "list_state_type", pgtx.Args{"limit": 0}))
-	mux.HandleFunc("GET "+stateTypes.Prefix+"/{id}", stateTypes.Get(d, log))
+	rest.Handle(mux, "GET "+stateTypes.Prefix, rest.CallRowsHandler(d, log, "list_state_type", pgtx.Args{"limit": 0}))
+	rest.Handle(mux, "GET "+stateTypes.Prefix+"/{id}", stateTypes.Get(d, log))
 	// the event types are a catalogue of the constructor: administrators only
 	// (api.list_event_type, api.count_event_type, api.get_event_type)
 	mux.HandleFunc("GET "+eventTypes.Prefix, eventTypes.List(d, log))
-	mux.HandleFunc("GET "+eventTypes.Prefix+"/{id}", eventTypes.Get(d, log))
+	rest.Handle(mux, "GET "+eventTypes.Prefix+"/{id}", eventTypes.Get(d, log))
 	for _, rw := range []rest.Writable{types, classes, states, methods, transitions, events} {
 		rw.Routes(mux, d, m.idem, log)
 	}
-	mux.HandleFunc("POST "+classes.Prefix+"/{id}/actions/{action}", m.classAction)
+	rest.Handle(mux, "POST "+classes.Prefix+"/{id}/actions/{action}", m.classAction)
 	rest.Access{Resource: classes.Resource, ListFn: "api.class_access", DecodeFn: "api.decode_class_access", MaxMask: rest.MaskBits10, ClassOptions: true, Set: m.chmodc}.Routes(mux, m.cfg.Doer, m.log)
 	rest.Access{Resource: methods.Resource, ListFn: "api.method_access", DecodeFn: "api.decode_method_access", MaxMask: rest.MaskBits6, Set: m.chmodm}.Routes(mux, m.cfg.Doer, m.log)
 }

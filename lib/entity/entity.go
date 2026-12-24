@@ -39,12 +39,10 @@
 package entity
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -68,6 +66,7 @@ import (
 // parameters' names), the body decoded into it, and the columns q= is
 // matched against.
 type Entity struct {
+	ActionKeys rest.ActionKeys
 	// AdminWrites: ordinary signed-in users read the entity, and its writes
 	// (create, update, action) are refused to them by the platform's default
 	// guard or by the database; the description marks the writes
@@ -108,8 +107,9 @@ type Entity struct {
 // Config wires a package; JWT, request id and in-flight accounting are the
 // host's (platform.New), not the package's.
 type Config struct {
-	Doer   rest.Doer
-	Logger *slog.Logger
+	ActionKeys rest.ActionKeys
+	Doer       rest.Doer
+	Logger     *slog.Logger
 }
 
 // Module is the platform.Module of one entity: the six routes of the form,
@@ -128,6 +128,9 @@ type Module struct {
 
 // New wires the entity.
 func New(e Entity, cfg Config) *Module {
+	if e.ActionKeys == nil {
+		e.ActionKeys = cfg.ActionKeys
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
@@ -173,7 +176,11 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	// the table is the description's too (openapi.go): what is mounted and
 	// what Operations says of it come from the same six entries
 	for _, r := range m.form() {
-		mux.HandleFunc(r.op.Pattern(), r.h)
+		if r.op.Method == http.MethodGet {
+			mux.HandleFunc(r.op.Pattern(), r.h)
+		} else {
+			rest.Handle(mux, r.op.Pattern(), r.h)
+		}
 	}
 }
 
@@ -407,20 +414,18 @@ func (m *Module) Action(w http.ResponseWriter, r *http.Request) {
 		rest.Fail(w, r, m.Log, problem.New(400, "validation", "Bad request", "bad action name"))
 		return
 	}
-	params, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-	var tooLarge *http.MaxBytesError
-	switch {
-	case errors.As(err, &tooLarge):
-		rest.Fail(w, r, m.Log, problem.New(413, "validation", "Payload too large", "body over 1 MiB"))
-		return
-	case err != nil, len(params) > 0 && (!json.Valid(params) || bytes.TrimLeft(params, " \t\r\n")[0] != '{'):
-		rest.Fail(w, r, m.Log, problem.New(400, "validation", "Bad request", "body must be a JSON object or empty"))
+	params, fields, err := rest.ActionBody(r)
+	if err != nil {
+		rest.Fail(w, r, m.Log, err)
 		return
 	}
 	var row json.RawMessage
 	req := rest.ReqOf(r, 200, params)
 	err = m.Doer.Do(r.Context(), platform.SessionOf(r), req, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := m.Current(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := m.ActionKeys.Check(m.Entity.Name, action, fields); err != nil {
 			return err
 		}
 		if _, err := pgtx.Call(ctx, tx, "execute_object_action", pgtx.Args{"object": id, "code": action, "params": pgtx.JSON(params)}); err != nil {

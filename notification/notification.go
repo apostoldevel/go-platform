@@ -86,9 +86,9 @@ func (m *module) Prefixes() []string { return []string{notifications.Prefix} }
 func (m *module) Routes(mux *http.ServeMux) {
 	p := notifications.Prefix
 	mux.HandleFunc("GET "+p, notifications.List(m.cfg.Doer, m.log))
-	mux.HandleFunc("GET "+p+"/{id}", notifications.Get(m.cfg.Doer, m.log))
-	mux.HandleFunc("GET "+p+"/since", rest.CallRowsOf(m.cfg.Doer, m.log, "my_notification", sinceArgs))
-	mux.HandleFunc("GET "+p+"/changed", m.changed)
+	rest.Handle(mux, "GET "+p+"/{id}", notifications.Get(m.cfg.Doer, m.log))
+	rest.Handle(mux, "GET "+p+"/since", rest.CallRowsOf(m.cfg.Doer, m.log, "my_notification", sinceArgs), "from")
+	rest.Handle(mux, "GET "+p+"/changed", m.changed, "objects", "from", "to")
 }
 
 // sinceArgs is ?from= of /notifications/since: the caller's notifications

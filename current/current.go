@@ -147,13 +147,13 @@ func (m *module) Prefixes() []string { return []string{prefix} }
 
 // Routes registers the resource on the shared mux.
 func (m *module) Routes(mux *http.ServeMux) {
-	mux.HandleFunc("GET "+prefix, m.get)
-	mux.HandleFunc("PATCH "+prefix, m.patch)
-	mux.HandleFunc("POST "+signoutPath, m.signout)
-	mux.HandleFunc("GET "+areasPath, rest.CallRowsHandler(m.cfg.Doer, m.log, "my_member_area", nil))
-	mux.HandleFunc("GET "+interfacesPath, rest.CallRowsHandler(m.cfg.Doer, m.log, "my_member_interface", nil))
-	mux.HandleFunc("GET "+classesPath, rest.CallRowsOf(m.cfg.Doer, m.log, "class", classArgs))
-	mux.HandleFunc("POST "+changePasswordPath, m.changePassword)
+	rest.Handle(mux, "GET "+prefix, m.get)
+	rest.Handle(mux, "PATCH "+prefix, m.patch)
+	rest.Handle(mux, "POST "+signoutPath, m.signout)
+	rest.Handle(mux, "GET "+areasPath, rest.CallRowsHandler(m.cfg.Doer, m.log, "my_member_area", nil))
+	rest.Handle(mux, "GET "+interfacesPath, rest.CallRowsHandler(m.cfg.Doer, m.log, "my_member_interface", nil))
+	rest.Handle(mux, "GET "+classesPath, rest.CallRowsOf(m.cfg.Doer, m.log, "class", classArgs), "parent")
+	rest.Handle(mux, "POST "+changePasswordPath, m.changePassword)
 }
 
 // classArgs is the parent of GET /me/classes: a UUID, or none for the whole

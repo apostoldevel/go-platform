@@ -107,11 +107,11 @@ type Writable struct {
 func (wr Writable) Routes(mux *http.ServeMux, d Doer, idem *Idempotency, log *slog.Logger) {
 	p := wr.Prefix
 	mux.HandleFunc("GET "+p, wr.List(d, log))
-	mux.HandleFunc("GET "+p+"/{id}", wr.Get(d, log))
-	mux.HandleFunc("POST "+p, wr.Create(d, idem, log))
-	mux.HandleFunc("PATCH "+p+"/{id}", wr.Update(d, log))
+	Handle(mux, "GET "+p+"/{id}", wr.Get(d, log))
+	Handle(mux, "POST "+p, wr.Create(d, idem, log))
+	Handle(mux, "PATCH "+p+"/{id}", wr.Update(d, log))
 	if wr.DeleteFn != "" {
-		mux.HandleFunc("DELETE "+p+"/{id}", wr.Delete(d, log))
+		HandleEmpty(mux, "DELETE "+p+"/{id}", wr.Delete(d, log))
 	}
 }
 

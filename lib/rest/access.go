@@ -85,7 +85,7 @@ type Access struct {
 // Routes registers the three routes on the mux.
 func (a Access) Routes(mux *http.ServeMux, d Doer, log *slog.Logger) {
 	res, listFn, decodeFn, decodeMyFn, set := a.Resource, a.ListFn, a.DecodeFn, a.DecodeMyFn, a.Set
-	mux.HandleFunc("GET "+res.Prefix+"/{id}/access", func(w http.ResponseWriter, r *http.Request) {
+	Handle(mux, "GET "+res.Prefix+"/{id}/access", func(w http.ResponseWriter, r *http.Request) {
 		id, err := IDOf(r)
 		if err != nil {
 			Fail(w, r, log, err)
@@ -106,7 +106,7 @@ func (a Access) Routes(mux *http.ServeMux, d Doer, log *slog.Logger) {
 		body, _ := json.Marshal(rows)
 		WriteJSON(w, 200, body)
 	})
-	mux.HandleFunc("PUT "+res.Prefix+"/{id}/access", func(w http.ResponseWriter, r *http.Request) {
+	Handle(mux, "PUT "+res.Prefix+"/{id}/access", func(w http.ResponseWriter, r *http.Request) {
 		id, err := IDOf(r)
 		if err != nil {
 			Fail(w, r, log, err)
@@ -142,7 +142,7 @@ func (a Access) Routes(mux *http.ServeMux, d Doer, log *slog.Logger) {
 		body, _ := json.Marshal(rows)
 		WriteJSON(w, 200, body)
 	})
-	mux.HandleFunc("GET "+res.Prefix+"/{id}/access/decode", func(w http.ResponseWriter, r *http.Request) {
+	Handle(mux, "GET "+res.Prefix+"/{id}/access/decode", func(w http.ResponseWriter, r *http.Request) {
 		id, err := IDOf(r)
 		if err != nil {
 			Fail(w, r, log, err)
@@ -178,5 +178,5 @@ func (a Access) Routes(mux *http.ServeMux, d Doer, log *slog.Logger) {
 			return
 		}
 		WriteJSON(w, 200, row)
-	})
+	}, "userid")
 }

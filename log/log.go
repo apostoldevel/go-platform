@@ -56,9 +56,9 @@ func (m *module) Prefixes() []string { return []string{eventLog.Prefix, myLog.Pr
 func (m *module) Routes(mux *http.ServeMux) {
 	for _, res := range []rest.Resource{eventLog, myLog} {
 		mux.HandleFunc("GET "+res.Prefix, res.List(m.cfg.Doer, m.log))
-		mux.HandleFunc("GET "+res.Prefix+"/{id}", res.Get(m.cfg.Doer, m.log))
+		rest.Handle(mux, "GET "+res.Prefix+"/{id}", res.Get(m.cfg.Doer, m.log))
 	}
-	mux.HandleFunc("POST "+eventLog.Prefix, m.write)
+	rest.Handle(mux, "POST "+eventLog.Prefix, m.write)
 }
 
 // entry is what api.write_to_log takes: type M/W/E/D, code, scope, text.

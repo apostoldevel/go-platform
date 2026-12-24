@@ -82,17 +82,17 @@ func (m *module) Routes(mux *http.ServeMux) {
 	d, log := m.cfg.Doer, m.log
 	p := nodes.Prefix
 	mux.HandleFunc("GET "+p, nodes.List(d, log))
-	mux.HandleFunc("GET "+p+"/{id}", rest.CallRowHandler(d, log, "get_address_tree", idOf))
-	mux.HandleFunc("GET "+p+"/{id}/history", rest.CallRowsOf(d, log, "get_address_tree_history", idOf))
+	rest.Handle(mux, "GET "+p+"/{id}", rest.CallRowHandler(d, log, "get_address_tree", idOf))
+	rest.Handle(mux, "GET "+p+"/{id}/history", rest.CallRowsOf(d, log, "get_address_tree_history", idOf))
 	// string is a query, not an id: the code is a KLADR code, not a row; the
 	// scalar is answered as {"address": …}
-	mux.HandleFunc("GET "+p+"/string", rest.RowFunc(d, log, stringArgs, func(ctx context.Context, tx pgx.Tx, a pgtx.Args) (json.RawMessage, error) {
+	rest.Handle(mux, "GET "+p+"/string", rest.RowFunc(d, log, stringArgs, func(ctx context.Context, tx pgx.Tx, a pgtx.Args) (json.RawMessage, error) {
 		var address *string
 		if err := pgtx.CallScalar(ctx, tx, "get_address_tree_string", a, &address); err != nil {
 			return nil, err
 		}
 		return json.Marshal(map[string]*string{"address": address})
-	}))
+	}), "code", "short", "level")
 }
 
 // stringArgs is ?code=&short=&level= of /string.

@@ -54,17 +54,17 @@ func (m *module) Prefixes() []string { return []string{Prefix} }
 
 // Routes registers the registry on the shared mux.
 func (m *module) Routes(mux *http.ServeMux) {
-	mux.HandleFunc("GET "+Prefix, m.list)                      // api.registry[_ex](id, key, subkey)
-	mux.HandleFunc("GET "+Prefix+"/keys", m.keys)              // api.registry_key(id, root, parent, key)
-	mux.HandleFunc("GET "+Prefix+"/keys/{id}/path", m.keyPath) // api.registry_get_reg_key(id)
-	mux.HandleFunc("GET "+Prefix+"/keys/enum", m.enumKeys)     // api.registry_enum_key(key, subkey)
-	mux.HandleFunc("GET "+Prefix+"/values", m.enumValues)      // api.registry_enum_value[_ex](key, subkey)
-	mux.HandleFunc("GET "+Prefix+"/values/read", m.read)       // api.registry_read(key, subkey, name)
-	mux.HandleFunc("PUT "+Prefix+"/values", m.write)           // api.registry_write(id, key, subkey, name, type, value)
-	mux.HandleFunc("DELETE "+Prefix+"/values/{id}", m.deleteValueByID)
-	mux.HandleFunc("DELETE "+Prefix+"/values", m.deleteValue) // ?key=&subkey=&name=
-	mux.HandleFunc("DELETE "+Prefix+"/keys", m.deleteKey)     // ?key=&subkey=
-	mux.HandleFunc("DELETE "+Prefix+"/tree", m.deleteTree)    // ?key=&subkey=
+	rest.Handle(mux, "GET "+Prefix, m.list, "id", "key", "subkey", "extended")           // api.registry[_ex](id, key, subkey)
+	rest.Handle(mux, "GET "+Prefix+"/keys", m.keys, "id", "root", "parent", "key")       // api.registry_key(id, root, parent, key)
+	rest.Handle(mux, "GET "+Prefix+"/keys/{id}/path", m.keyPath)                         // api.registry_get_reg_key(id)
+	rest.Handle(mux, "GET "+Prefix+"/keys/enum", m.enumKeys, "key", "subkey")            // api.registry_enum_key(key, subkey)
+	rest.Handle(mux, "GET "+Prefix+"/values", m.enumValues, "key", "subkey", "extended") // api.registry_enum_value[_ex](key, subkey)
+	rest.Handle(mux, "GET "+Prefix+"/values/read", m.read, "key", "subkey", "name")      // api.registry_read(key, subkey, name)
+	rest.Handle(mux, "PUT "+Prefix+"/values", m.write)                                   // api.registry_write(id, key, subkey, name, type, value)
+	rest.HandleEmpty(mux, "DELETE "+Prefix+"/values/{id}", m.deleteValueByID)
+	rest.HandleEmpty(mux, "DELETE "+Prefix+"/values", m.deleteValue, "key", "subkey", "name") // ?key=&subkey=&name=
+	rest.HandleEmpty(mux, "DELETE "+Prefix+"/keys", m.deleteKey, "key", "subkey")             // ?key=&subkey=
+	rest.HandleEmpty(mux, "DELETE "+Prefix+"/tree", m.deleteTree, "key", "subkey")            // ?key=&subkey=
 }
 
 // optional query parameters, typed for the database
