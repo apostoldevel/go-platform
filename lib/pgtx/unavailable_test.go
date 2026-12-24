@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -163,5 +164,21 @@ func TestDo_OtherBeginFailuresAre500(t *testing.T) {
 	var p *problem.Problem
 	if !errors.As(err, &p) || p.Status != 500 {
 		t.Errorf("cancelled request: %v", err)
+	}
+}
+
+func TestNotStartedNetworkTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		cause  error
+		status int
+	}{
+		{os.ErrDeadlineExceeded, http.StatusServiceUnavailable},
+		{net.ErrClosed, http.StatusInternalServerError},
+	} {
+		err := (&Runner{}).notStarted(&net.OpError{Op: "dial", Net: "tcp", Err: tc.cause})
+		var p *problem.Problem
+		if !errors.As(err, &p) || p.Status != tc.status {
+			t.Errorf("%v: got %v, want HTTP %d", tc.cause, err, tc.status)
+		}
 	}
 }

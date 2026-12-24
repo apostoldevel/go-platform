@@ -57,6 +57,7 @@ func (c *Client) runSession(ctx context.Context) (registered bool, err error) {
 				return conn, err
 			},
 		}}
+		defer httpClient.CloseIdleConnections()
 	}
 	url := fmt.Sprintf("%s/%s/%s", c.cfg.URL, c.cfg.Module, c.cfg.Instance)
 	dialCtx, cancelDial := context.WithTimeout(connectCtx, 10*time.Second)

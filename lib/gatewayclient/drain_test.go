@@ -2,6 +2,7 @@ package gatewayclient_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -109,6 +110,32 @@ func TestDrain_WithoutSession_EndsAtOnce(t *testing.T) {
 		drainsAtOnce(t, c, rec, done, dials)
 		if err := <-early; err != nil {
 			t.Fatal(err)
+		}
+	})
+	t.Run("before Run with a blocked token call", func(t *testing.T) {
+		c, rec, dials := client(t, "ws://127.0.0.1:1/gateway", func(ctx context.Context) (string, error) {
+			<-ctx.Done()
+			return "", ctx.Err()
+		})
+		// Queue the drain synchronously. Cancel only the caller's wait so that
+		// no second Drain can cancel the token call after Run starts.
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := c.Drain(ctx, "early"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Drain: %v", err)
+		}
+		_, done := run(t, c)
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("pending drain did not cancel the token call")
+		}
+		rec.Wait(t, gatewayclient.EventDrained, time.Second)
+		if n := dials.Load(); n != 1 {
+			t.Fatalf("token calls: %d, want 1", n)
 		}
 	})
 }
