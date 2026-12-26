@@ -5,13 +5,12 @@ import (
 )
 
 // Row is a row of the view api.my_notification: one notification of a change of
-// state of an object. The identifiers and codes of what happened are always
-// present; the old state is null where the object had none, the new one where
-// it was left without.
+// state of an object. The user ID is null when the caller cannot see the user.
+// The old state is null if the object had none, the new one if it was left without.
 type Row struct {
 	ID               string  `json:"id" format:"uuid" doc:"Identifier of the notification."`
 	Datetime         string  `json:"datetime" format:"date-time" doc:"Time of the notification."`
-	UserID           string  `json:"userid" format:"uuid" doc:"The user who triggered the action; shown to every caller who may see the notification."`
+	UserID           *string `json:"userid" format:"uuid" doc:"ID of the user who triggered the action, or null if the caller cannot see that user."`
 	Object           string  `json:"object" format:"uuid" doc:"The object the notification is about."`
 	Entity           string  `json:"entity" format:"uuid" doc:"Entity of the object."`
 	EntityCode       string  `json:"entitycode" doc:"Code of the entity."`

@@ -21,3 +21,27 @@ func TestOperations_AreMounted(t *testing.T) {
 		t.Fatalf("missing %v, undocumented %v", missing, undocumented)
 	}
 }
+
+func TestNotificationUserID(t *testing.T) {
+	ops := New(Config{}).(openapi.Documented).Operations()
+	doc, err := openapi.Build(openapi.Info{Title: "Notifications", Version: "1"}, ops)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
+	props := schemas["Notification"].(map[string]any)["properties"].(map[string]any)
+	for _, tc := range []struct {
+		name  string
+		value any
+		valid bool
+	}{
+		{"hidden", nil, true},
+		{"visible", "180aa528-56ea-4bde-a654-1c98e4318a32", true},
+		{"invalid UUID", "unknown", false},
+		{"wrong type", false, false},
+	} {
+		if issues := openapi.Conforms(doc, props["userid"], tc.value); (len(issues) == 0) != tc.valid {
+			t.Errorf("%s: userid = %v, want valid = %t, issues = %v", tc.name, tc.value, tc.valid, issues)
+		}
+	}
+}
