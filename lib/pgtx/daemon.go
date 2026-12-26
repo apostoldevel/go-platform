@@ -47,7 +47,18 @@ func (r *Runner) doDaemon(ctx context.Context, s Session, req *Request, fn func(
 	if err != nil {
 		return r.notStarted(err)
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// a refusal is worded once the transaction has released its connection
+	var refused, cause error
+	defer func() {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+		if cause != nil {
+			r.describe(ctx, refused, cause)
+		}
+	}()
+	refuse := func(err error) error {
+		refused, cause = r.explain(req, err), err
+		return refused
+	}
 
 	var host any
 	if ip := net.ParseIP(s.Host); ip != nil {
@@ -86,7 +97,7 @@ func (r *Runner) doDaemon(ctx context.Context, s Session, req *Request, fn func(
 		return r.internal("savepoint", err)
 	}
 	if err := fn(context.WithValue(ctx, roadKey{}, true), daemonTx{tx}); err != nil {
-		p := r.explain(ctx, req, err)
+		p := refuse(err)
 		// undo the handler's work; the request row was written before the
 		// savepoint and end completes the journal line after it
 		jctx, cancel := journalCtx(ctx)
@@ -127,7 +138,7 @@ func (r *Runner) doDaemon(ctx context.Context, s Session, req *Request, fn func(
 	}
 	if err := tx.Commit(ctx); err != nil {
 		req.LogID = 0 // the deferred rollback discards the row
-		return r.explain(ctx, req, err)
+		return refuse(err)
 	}
 	return nil
 }

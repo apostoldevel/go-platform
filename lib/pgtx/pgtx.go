@@ -22,14 +22,13 @@
 //	COMMIT
 //
 // A refusal is journalled too: the handler's work is undone with ROLLBACK
-// TO SAVEPOINT, the error is explained by the catalogue in a separate
-// transaction (the aborted one cannot run the query that explains its own
-// error), then api.log_request(…, 4xx) runs under the session context that
+// TO SAVEPOINT, api.log_request(…, 4xx) runs under the session context that
 // api.authorize_local set before the savepoint — it survives the partial
 // rollback — and the transaction commits with the audit row alone. A
 // session the database refuses (401: unknown, or raised — locked user,
 // expired password, IP table) is journalled without a session, in a fresh
-// transaction when authorize aborted the request's one.
+// transaction when authorize aborted the request's one. The catalogue words
+// a refusal last, when the request holds no connection (describe).
 //
 // Session context is per transaction here — under a pool the next request
 // would otherwise inherit a stranger's session — so every api.* call of a
@@ -192,7 +191,7 @@ func (r *Runner) Detect(ctx context.Context) error {
 
 // loadTitles reads the catalogue messages of titleCodes in the locale a
 // session-less connection gets (the deployment's default), through the same
-// SECURITY DEFINER function explain uses. Detect runs once, before the
+// SECURITY DEFINER function describe uses. Detect runs once, before the
 // process serves, so the map is never written while Title reads it. A
 // database that cannot answer leaves the fallback titles — the codes are
 // sent either way — and says why in the log.
@@ -450,7 +449,18 @@ func (r *Runner) Do(ctx context.Context, s Session, req *Request, fn func(ctx co
 	if err != nil {
 		return r.notStarted(err)
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// a refusal is worded once the transaction has released its connection
+	var refused, cause error
+	defer func() {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+		if cause != nil {
+			r.describe(ctx, refused, cause)
+		}
+	}()
+	refuse := func(err error) error {
+		refused, cause = r.explain(req, err), err
+		return refused
+	}
 
 	var authorized bool
 	var message *string
@@ -460,7 +470,7 @@ func (r *Runner) Do(ctx context.Context, s Session, req *Request, fn func(ctx co
 	}
 	journal := r.Features.LogRequest && req != nil
 	if err := tx.QueryRow(ctx, r.authorizeSQL(), s.Code, nilIfEmpty(s.Agent), host).Scan(&authorized, &message); err != nil {
-		p := r.explain(ctx, req, err)
+		p := refuse(err)
 		if journal {
 			// the refusal aborted the transaction before any savepoint; there
 			// is no session context to keep, so a fresh one journals it
@@ -499,7 +509,7 @@ func (r *Runner) Do(ctx context.Context, s Session, req *Request, fn func(ctx co
 		}
 	}
 	if err := fn(ctx, tx); err != nil {
-		p := r.explain(ctx, req, err)
+		p := refuse(err)
 		if journal {
 			// undo the handler's work, keep the session context set before
 			// the savepoint; a transaction that cannot roll back to it
@@ -516,14 +526,14 @@ func (r *Runner) Do(ctx context.Context, s Session, req *Request, fn func(ctx co
 	}
 	if journal {
 		if err := r.logRequest(ctx, tx, req, started, req.status(), ""); err != nil {
-			return r.explain(ctx, req, err)
+			return refuse(err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		if req != nil {
 			req.LogID = 0 // the deferred rollback discards the row
 		}
-		return r.explain(ctx, req, err)
+		return refuse(err)
 	}
 	return nil
 }
@@ -616,43 +626,17 @@ func classify(err error) (code, detail string, k kind) {
 	return "", "", kindInternal
 }
 
-// explain turns the failure into a problem; the catalogue is consulted in a
-// fresh transaction because the failed one cannot run queries any more. req
-// (may be nil) tells the method: the same constraint means a different thing
-// on a DELETE.
-func (r *Runner) explain(ctx context.Context, req *Request, err error) error {
+// explain turns the failure into a problem without asking the database, so it
+// may run while the request holds its connection; a catalogue refusal carries
+// the raised text until describe words it. req (may be nil) tells the method:
+// the same constraint means a different thing on a DELETE.
+func (r *Runner) explain(req *Request, err error) error {
 	code, detail, k := classify(err)
 	switch k {
 	case kindProblem:
 		return err
 	case kindCatalogue:
-		if r.Features.Daemon {
-			// the text is cut here the way kernel.ParseMessage cuts it; the
-			// catalogue answers without a session
-			return problem.FromCode(code, r.catalogueTitle(ctx, code, detail), detail)
-		}
-		title := detail
-		if r.Pool != nil {
-			lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			defer cancel()
-			if r.Features.ParseMessage {
-				// the database's own cut of the message, in a separate transaction
-				var pgErr *pgconn.PgError
-				errors.As(err, &pgErr)
-				var c int
-				var m, e string
-				if qerr := r.Pool.QueryRow(lookup, "SELECT code, message, error FROM api.parse_message($1)", pgErr.Message).Scan(&c, &m, &e); qerr == nil && m != "" {
-					detail = m
-				}
-			}
-			var msg string
-			// the catalogue message may be a format template ("… \"%s\" …"); a
-			// template is no title — the raised text (already filled in) is
-			if qerr := r.Pool.QueryRow(lookup, "SELECT message FROM api.get_error_by_code($1)", code).Scan(&msg); qerr == nil && usableTitle(msg) {
-				title = msg
-			}
-		}
-		return problem.FromCode(code, title, detail)
+		return problem.FromCode(code, detail, detail)
 	case kindRaise:
 		return problem.New(400, "raise", "Request refused", detail)
 	case kindConstraint:
@@ -682,6 +666,45 @@ func (r *Runner) explain(ctx context.Context, req *Request, err error) error {
 		return problem.New(400, "validation", "Bad request", detail)
 	}
 	return r.internal("request", err)
+}
+
+// describe words the problem explain made of a catalogue refusal. The
+// catalogue is read on a pool connection, outside the failed transaction: call
+// it only once the request has given its own connection back, or a full pool
+// waits on itself.
+func (r *Runner) describe(ctx context.Context, p, cause error) {
+	code, detail, k := classify(cause)
+	var pr *problem.Problem
+	if k != kindCatalogue || !errors.As(p, &pr) {
+		return
+	}
+	if r.Features.Daemon {
+		// the text is cut already, the way kernel.ParseMessage cuts it; the
+		// catalogue answers without a session
+		pr.Title = r.catalogueTitle(ctx, code, detail)
+		return
+	}
+	if r.Pool == nil {
+		return
+	}
+	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if r.Features.ParseMessage {
+		// the database's own cut of the message
+		var pgErr *pgconn.PgError
+		errors.As(cause, &pgErr)
+		var c int
+		var m, e string
+		if qerr := r.Pool.QueryRow(lookup, "SELECT code, message, error FROM api.parse_message($1)", pgErr.Message).Scan(&c, &m, &e); qerr == nil && m != "" {
+			pr.Detail = m
+		}
+	}
+	var msg string
+	// the catalogue message may be a format template ("… \"%s\" …"); a
+	// template is no title — the raised text (already filled in) is
+	if qerr := r.Pool.QueryRow(lookup, "SELECT message FROM api.get_error_by_code($1)", code).Scan(&msg); qerr == nil && usableTitle(msg) {
+		pr.Title = msg
+	}
 }
 
 func (r *Runner) internal(where string, err error) error {

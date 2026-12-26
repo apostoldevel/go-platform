@@ -184,6 +184,40 @@ func TestIntegrationDaemon_FunctionOutsideTheListIsRefusedAndJournalled(t *testi
 	}
 }
 
+// With a pool of one the catalogue title of a refusal is read after the
+// request gave its connection back: it arrives at once, and the journal line
+// keeps the code.
+func TestIntegrationDaemon_RefusalTitleOnAPoolOfOne(t *testing.T) {
+	r, mint := daemonRoad(t)
+	pool, err := pgtx.NewPool(context.Background(), os.Getenv("GO_TEST_PG_DSN"), pgtx.WithMaxConns(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	// a second runner: its title cache is empty, so this refusal asks
+	one := &pgtx.Runner{Pool: pool, Features: r.Features}
+	s := mint(t)
+	req := meReq()
+	started := time.Now()
+	err = one.Do(context.Background(), s, req, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := pgtx.Call(ctx, tx, "su", pgtx.Args{"username": "admin", "password": "x"})
+		return err
+	})
+	took := time.Since(started)
+	var p *problem.Problem
+	if !errors.As(err, &p) || p.Code == nil || *p.Code != "ERR-403-012" || p.Status != 403 {
+		t.Fatalf("got %v", err)
+	}
+	// (this code's catalogue message is a template: the raised text titles it)
+	if took > time.Second {
+		t.Fatalf("title %q after %v: the lookup waited for the request's own connection", p.Title, took)
+	}
+	t.Logf("title %q in %v", p.Title, took)
+	if status, code := journal(t, r, mint, req.LogID); status != 403 || code != "ERR-403-012" {
+		t.Fatalf("journal: %d %q", status, code)
+	}
+}
+
 // What the connection sets between calls is not taken as verified: a
 // handler that writes current.user / current.access with set_config is
 // overwritten by the next daemon.call from the request's row.
