@@ -175,6 +175,10 @@ func TestIntegration_ObjectFiles(t *testing.T) {
 		t.Fatalf("add after clear: %d %s", rec.Code, rec.Body)
 	}
 	file, _ := rows[0]["file"].(string)
+	// An array must be rejected without clearing the file listed and read below.
+	if rec = l.Call("DELETE", "/api/v2/objects/"+id+"/files", body); rec.Code != 400 {
+		t.Fatalf("clear with array: %d %s", rec.Code, rec.Body)
+	}
 	rec = l.Call("GET", "/api/v2/objects/"+id+"/files?filter[type]=text/plain&fields=file,name,size", "")
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &page) != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0]["file"] != file || page.Items[0]["path"] != nil {
 		t.Fatalf("list: %d %s", rec.Code, rec.Body)
@@ -205,7 +209,11 @@ func TestIntegration_ObjectFiles(t *testing.T) {
 		t.Fatalf("get after delete: %d %s", rec.Code, rec.Body)
 	}
 	for _, c := range [][2]string{{"GET", "/files"}, {"POST", "/files"}, {"DELETE", "/files"}, {"GET", "/files/" + file}, {"DELETE", "/files/" + file}} {
-		if rec = l.Call(c[0], "/api/v2/objects/7f3a0000-0000-4000-8000-000000000001"+c[1], body); rec.Code != 404 {
+		requestBody := body
+		if c[0] == "DELETE" {
+			requestBody = ""
+		}
+		if rec = l.Call(c[0], "/api/v2/objects/7f3a0000-0000-4000-8000-000000000001"+c[1], requestBody); rec.Code != 404 {
 			t.Fatalf("no such object %s %s: %d %s", c[0], c[1], rec.Code, rec.Body)
 		}
 	}
